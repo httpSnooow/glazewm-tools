@@ -99,6 +99,47 @@ namespace GlazeWindowAnimations.Tests
                 AssertEqual(true, restore.RestoreMode, "restore");
             });
 
+            Run("CubicBezier_EndpointsAndLinear", delegate
+            {
+                AssertNear(0.0, AnimationMath.EvaluateCubicBezier(0.05, 0.9, 0.1, 1.05, 0.0), 1e-6, "t=0");
+                AssertNear(1.0, AnimationMath.EvaluateCubicBezier(0.05, 0.9, 0.1, 1.05, 1.0), 1e-6, "t=1");
+                AssertNear(0.5, AnimationMath.EvaluateCubicBezier(0.0, 0.0, 1.0, 1.0, 0.5), 1e-4, "linear mid");
+            });
+
+            Run("CubicBezier_HyprlandOvershoot_ExceedsOneAndSettles", delegate
+            {
+                double early = AnimationMath.EvaluateCubicBezier(0.05, 0.9, 0.1, 1.05, 0.25);
+                double peak = AnimationMath.EvaluateCubicBezier(0.05, 0.9, 0.1, 1.05, 0.65);
+                double end = AnimationMath.EvaluateCubicBezier(0.05, 0.9, 0.1, 1.05, 1.0);
+                AssertTrue(early > 0.70, "fast initial acceleration");
+                AssertTrue(peak > 1.005, "subtle overshoot above 1.0");
+                AssertNear(1.0, end, 1e-6, "settles at 1.0");
+            });
+
+            Run("LerpRect_NegativeMultiMonitorAndOvershoot", delegate
+            {
+                IntRect a = new IntRect(-1920, 50, 960, 1030);
+                IntRect b = new IntRect(10, 50, 940, 1140);
+                AssertEqual(a, AnimationMath.LerpRect(a, b, 0.0), "t=0 exact");
+                AssertEqual(b, AnimationMath.LerpRect(a, b, 1.0), "t=1 exact");
+                IntRect mid = AnimationMath.LerpRect(a, b, 0.5);
+                AssertEqual(-955, mid.X, "mid X across negative/positive monitors");
+                AssertEqual(950, mid.Width, "mid Width");
+                AssertEqual(1085, mid.Height, "mid Height");
+                IntRect clampedSize = AnimationMath.LerpRect(new IntRect(0, 0, 100, 100), new IntRect(0, 0, 10, 10), 2.0);
+                AssertTrue(clampedSize.Width >= 1 && clampedSize.Height >= 1, "min size 1px under overshoot");
+            });
+
+            Run("IntRect_IntersectsAndManhattanDelta", delegate
+            {
+                IntRect a = new IntRect(-1000, 100, 500, 500);
+                IntRect b = new IntRect(-600, 200, 300, 300);
+                IntRect c = new IntRect(-500, 100, 300, 300);
+                AssertTrue(a.IntersectsWith(b), "overlapping negative rects");
+                AssertTrue(!a.IntersectsWith(c), "touching edge is not overlap");
+                AssertEqual(400 + 100 + 200 + 200, AnimationMath.ManhattanDelta(a, b), "manhattan");
+            });
+
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "\nSummary: {0} passed, {1} failed.", _passed, _failed));
             return _failed == 0 ? 0 : 1;
         }
