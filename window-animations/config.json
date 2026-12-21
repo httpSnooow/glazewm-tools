@@ -1,0 +1,13 @@
+{
+  "durationMs": 180,
+  "bezier": [0.05, 0.9, 0.1, 1.05],
+  "triggerThresholdPx": 10,
+  "roundedCorners": true,
+  "useVsync": true,
+  "fallbackFps": 144,
+  "handoffDelayFrames": 2,
+  "stretchMode": "halftone",
+  "focusedOnTop": true,
+  "ipcUri": "ws://127.0.0.1:6123",
+  "skipProcesses": []
+}
