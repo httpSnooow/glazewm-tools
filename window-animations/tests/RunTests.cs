@@ -140,6 +140,48 @@ namespace GlazeWindowAnimations.Tests
                 AssertEqual(400 + 100 + 200 + 200, AnimationMath.ManhattanDelta(a, b), "manhattan");
             });
 
+            Run("GlazeMonitorsParser_ParsesDualMonitorNestedSplitsAndHandles", delegate
+            {
+                string json =
+                    "{\"messageType\":\"client_response\",\"data\":{\"monitors\":[" +
+                    "{\"id\":\"m1\",\"hasFocus\":true,\"x\":0,\"y\":0,\"width\":1920,\"height\":1200,\"children\":[" +
+                    "{\"type\":\"workspace\",\"id\":\"ws1\",\"name\":\"1\",\"hasFocus\":true,\"isDisplayed\":true,\"children\":[" +
+                    "{\"type\":\"split\",\"id\":\"sp1\",\"children\":[" +
+                    "{\"type\":\"window\",\"id\":\"w1\",\"handle\":459666,\"processName\":\"wezterm-gui\",\"hasFocus\":true,\"displayState\":\"shown\",\"state\":{\"type\":\"tiling\"},\"x\":10,\"y\":50,\"width\":945,\"height\":1140}," +
+                    "{\"type\":\"window\",\"id\":\"w2\",\"handle\":512000,\"processName\":\"Code\",\"hasFocus\":false,\"displayState\":\"shown\",\"state\":{\"type\":\"tiling\"},\"x\":965,\"y\":50,\"width\":945,\"height\":1140}" +
+                    "]}," +
+                    "{\"type\":\"window\",\"id\":\"w3\",\"handle\":600100,\"processName\":\"Taskmgr\",\"hasFocus\":false,\"displayState\":\"shown\",\"state\":{\"type\":\"floating\"},\"x\":400,\"y\":300,\"width\":800,\"height\":600}," +
+                    "{\"type\":\"window\",\"id\":\"w4\",\"handle\":700200,\"processName\":\"stremio\",\"hasFocus\":false,\"displayState\":\"shown\",\"state\":{\"type\":\"minimized\"},\"x\":0,\"y\":0,\"width\":180,\"height\":34}" +
+                    "]}]}," +
+                    "{\"id\":\"m2\",\"hasFocus\":false,\"x\":1920,\"y\":0,\"width\":1920,\"height\":1080,\"children\":[" +
+                    "{\"type\":\"workspace\",\"id\":\"ws6\",\"name\":\"6\",\"hasFocus\":false,\"isDisplayed\":true,\"children\":[" +
+                    "{\"type\":\"window\",\"id\":\"w5\",\"handle\":800300,\"processName\":\"zen\",\"hasFocus\":false,\"displayState\":\"shown\",\"state\":{\"type\":\"tiling\"},\"x\":1930,\"y\":50,\"width\":1900,\"height\":1020}" +
+                    "]}]}" +
+                    "]}}";
+
+                GlazeTree tree = GlazeMonitorsParser.Parse(json);
+                AssertEqual(2, tree.Monitors.Count, "monitor count");
+                MonitorNode fm = tree.FindFocusedMonitor();
+                AssertTrue(fm != null && fm.Id == "m1", "focused monitor m1");
+                WorkspaceNode ws = fm.FindDisplayedWorkspace();
+                AssertTrue(ws != null && ws.Name == "1", "displayed workspace 1");
+                AssertEqual(4, ws.Windows.Count, "ws1 window count");
+
+                WindowNode w1 = tree.FindWindowByHandle(new IntPtr(459666));
+                AssertTrue(w1 != null, "found w1 by handle");
+                AssertEqual("wezterm-gui", w1.ProcessName, "w1 process");
+                AssertTrue(w1.IsTiling && w1.IsShown && w1.HasFocus, "w1 flags");
+                AssertEqual(new IntRect(10, 50, 945, 1140), w1.Bounds, "w1 bounds");
+
+                WindowNode w3 = tree.FindWindowById("w3");
+                AssertTrue(w3 != null && w3.IsFloating, "w3 floating");
+                WindowNode w4 = tree.FindWindowById("w4");
+                AssertTrue(w4 != null && w4.IsMinimized, "w4 minimized");
+
+                GlazeTree empty = GlazeMonitorsParser.Parse("{bad json");
+                AssertEqual(0, empty.Monitors.Count, "malformed returns empty tree");
+            });
+
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "\nSummary: {0} passed, {1} failed.", _passed, _failed));
             return _failed == 0 ? 0 : 1;
         }
