@@ -182,6 +182,131 @@ namespace GlazeWindowAnimations.Tests
                 AssertEqual(0, empty.Monitors.Count, "malformed returns empty tree");
             });
 
+            Run("Planner_BypassesWhenFloatingWindowOverlapsTiled", delegate
+            {
+                AnimationConfig cfg = AnimationConfig.CreateDefault();
+                WindowNode w1 = new WindowNode("w1", new IntPtr(101), "wezterm", "tiling", "shown", true, new IntRect(10, 50, 940, 1140));
+                WindowNode w2 = new WindowNode("w2", new IntPtr(102), "code", "tiling", "shown", false, new IntRect(960, 50, 940, 1140));
+                WindowNode flt = new WindowNode("f1", new IntPtr(103), "calc", "floating", "shown", false, new IntRect(400, 300, 400, 400));
+
+                MonitorNode m1 = new MonitorNode("m1", true, new IntRect(0, 0, 1920, 1200), new List<WorkspaceNode> {
+                    new WorkspaceNode("ws1", "1", true, true, new List<WindowNode> { w1, w2, flt })
+                });
+                CaptureScope occluded = AnimationPlanner.SelectCaptureScope(new GlazeTree(new List<MonitorNode> { m1 }), MoveDirection.Right, cfg);
+                AssertEqual(true, occluded.ShouldBypass, "floating overlap causes bypass");
+
+                // Floating window on OTHER non-edge monitor must NOT bypass same-monitor move
+                MonitorNode m1Clean = new MonitorNode("m1", true, new IntRect(0, 0, 1920, 1200), new List<WorkspaceNode> {
+                    new WorkspaceNode("ws1", "1", true, true, new List<WindowNode> { w1, w2 })
+                });
+                WindowNode m2Win = new WindowNode("w3", new IntPtr(201), "zen", "tiling", "shown", false, new IntRect(1930, 50, 1900, 1020));
+                WindowNode m2Flt = new WindowNode("f2", new IntPtr(202), "calc", "floating", "shown", false, new IntRect(2200, 200, 400, 400));
+                MonitorNode m2 = new MonitorNode("m2", false, new IntRect(1920, 0, 1920, 1080), new List<WorkspaceNode> {
+                    new WorkspaceNode("ws6", "6", false, true, new List<WindowNode> { m2Win, m2Flt })
+                });
+                CaptureScope clean = AnimationPlanner.SelectCaptureScope(new GlazeTree(new List<MonitorNode> { m1Clean, m2 }), MoveDirection.Right, cfg);
+                AssertEqual(false, clean.ShouldBypass, "non-edge move ignores other monitor floating");
+                AssertEqual(2, clean.Candidates.Count, "only m1 windows included");
+            });
+
+            Run("Planner_CrossMonitorEdge_IncludesAdjacentMonitor_IncludingNegativeCoords", delegate
+            {
+                AnimationConfig cfg = AnimationConfig.CreateDefault();
+                WindowNode leftWin = new WindowNode("w1", new IntPtr(101), "wezterm", "tiling", "shown", true, new IntRect(-1910, 50, 1900, 1020));
+                WindowNode rightWin = new WindowNode("w2", new IntPtr(201), "code", "tiling", "shown", false, new IntRect(10, 50, 1900, 1140));
+                MonitorNode mLeft = new MonitorNode("mLeft", true, new IntRect(-1920, 0, 1920, 1080), new List<WorkspaceNode> {
+                    new WorkspaceNode("ws1", "1", true, true, new List<WindowNode> { leftWin })
+                });
+                MonitorNode mRight = new MonitorNode("mRight", false, new IntRect(0, 0, 1920, 1200), new List<WorkspaceNode> {
+                    new WorkspaceNode("ws2", "2", false, true, new List<WindowNode> { rightWin })
+                });
+                CaptureScope edgeScope = AnimationPlanner.SelectCaptureScope(new GlazeTree(new List<MonitorNode> { mLeft, mRight }), MoveDirection.Right, cfg);
+                AssertEqual(false, edgeScope.ShouldBypass, "edge move not bypassed");
+                AssertEqual(2, edgeScope.Candidates.Count, "both monitors included on edge move");
+            });
+
+            Run("Planner_DiffPlan_FiltersThresholdAndOrdersFocusedLast", delegate
+            {
+                AnimationConfig cfg = AnimationConfig.CreateDefault();
+                WindowNode w1Pre = new WindowNode("w1", new IntPtr(101), "wezterm", "tiling", "shown", true, new IntRect(10, 50, 600, 1140));
+                WindowNode w2Pre = new WindowNode("w2", new IntPtr(102), "code", "tiling", "shown", false, new IntRect(620, 50, 600, 1140));
+                WindowNode w3Pre = new WindowNode("w3", new IntPtr(103), "zen", "tiling", "shown", false, new IntRect(1230, 50, 680, 1140));
+
+                WindowNode w1Post = new WindowNode("w1", new IntPtr(101), "wezterm", "tiling", "shown", true, new IntRect(620, 50, 600, 1140));
+                WindowNode w2Post = new WindowNode("w2", new IntPtr(102), "code", "tiling", "shown", false, new IntRect(10, 50, 600, 1140));
+                WindowNode w3Post = new WindowNode("w3", new IntPtr(103), "zen", "tiling", "shown", false, new IntRect(1232, 50, 678, 1140)); // delta = 4 <= 10
+
+                GlazeTree postTree = new GlazeTree(new List<MonitorNode> {
+                    new MonitorNode("m1", true, new IntRect(0, 0, 1920, 1200), new List<WorkspaceNode> {
+                        new WorkspaceNode("ws1", "1", true, true, new List<WindowNode> { w1Post, w2Post, w3Post })
+                    })
+                });
+
+                List<WindowNode> candidates = new List<WindowNode> { w1Pre, w2Pre, w3Pre };
+                Dictionary<IntPtr, IntRect> preRects = new Dictionary<IntPtr, IntRect> {
+                    { w1Pre.Handle, w1Pre.Bounds },
+                    { w2Pre.Handle, w2Pre.Bounds },
+                    { w3Pre.Handle, w3Pre.Bounds }
+                };
+
+                DiffPlan plan = AnimationPlanner.BuildDiffPlan(candidates, preRects, new Dictionary<IntPtr, ActiveWindowAnimation>(), postTree, 1000, cfg);
+                AssertEqual(2, plan.Animations.Count, "2 moved windows");
+                AssertEqual(1, plan.UnchangedHandles.Count, "1 unchanged window");
+                AssertEqual(w3Pre.Handle, plan.UnchangedHandles[0], "w3 unchanged");
+                AssertEqual(w2Pre.Handle, plan.Animations[0].Handle, "non-focused first");
+                AssertEqual(w1Pre.Handle, plan.Animations[1].Handle, "focused last (topmost)");
+            });
+
+            Run("Planner_MidFlightRetarget_BackAndForthAnimatesFromCurrentRect", delegate
+            {
+                AnimationConfig cfg = AnimationConfig.CreateDefault();
+                cfg.DurationMs = 200;
+                cfg.BezierX1 = 0.0; cfg.BezierY1 = 0.0; cfg.BezierX2 = 1.0; cfg.BezierY2 = 1.0; // linear for deterministic mid-rect
+
+                ActiveWindowAnimation midFlight = new ActiveWindowAnimation(
+                    "w1", new IntPtr(101),
+                    new IntRect(0, 50, 960, 1140),
+                    new IntRect(960, 50, 960, 1140),
+                    1000, true);
+
+                // User reverses back to x=0 at t=1100 (progress=0.5 -> current X=480)
+                WindowNode w1Post = new WindowNode("w1", new IntPtr(101), "wezterm", "tiling", "shown", true, new IntRect(0, 50, 960, 1140));
+                GlazeTree postTree = new GlazeTree(new List<MonitorNode> {
+                    new MonitorNode("m1", true, new IntRect(0, 0, 1920, 1200), new List<WorkspaceNode> {
+                        new WorkspaceNode("ws1", "1", true, true, new List<WindowNode> { w1Post })
+                    })
+                });
+
+                Dictionary<IntPtr, ActiveWindowAnimation> active = new Dictionary<IntPtr, ActiveWindowAnimation> {
+                    { new IntPtr(101), midFlight }
+                };
+                DiffPlan plan = AnimationPlanner.BuildDiffPlan(
+                    new List<WindowNode>(),
+                    new Dictionary<IntPtr, IntRect>(),
+                    active,
+                    postTree,
+                    1100,
+                    cfg);
+
+                AssertEqual(1, plan.Animations.Count, "mid-flight reverse still animates");
+                AssertEqual(480, plan.Animations[0].StartRect.X, "starts from mid-flight X");
+                AssertEqual(0, plan.Animations[0].TargetRect.X, "targets reversed X=0");
+            });
+
+            Run("Planner_SkipProcesses_ExcludesConfiguredApp", delegate
+            {
+                AnimationConfig cfg = AnimationConfig.CreateDefault();
+                cfg.SkipProcesses.Add("wezterm-gui");
+                WindowNode w1 = new WindowNode("w1", new IntPtr(101), "wezterm-gui", "tiling", "shown", true, new IntRect(10, 50, 940, 1140));
+                WindowNode w2 = new WindowNode("w2", new IntPtr(102), "code", "tiling", "shown", false, new IntRect(960, 50, 940, 1140));
+                MonitorNode m1 = new MonitorNode("m1", true, new IntRect(0, 0, 1920, 1200), new List<WorkspaceNode> {
+                    new WorkspaceNode("ws1", "1", true, true, new List<WindowNode> { w1, w2 })
+                });
+                CaptureScope scope = AnimationPlanner.SelectCaptureScope(new GlazeTree(new List<MonitorNode> { m1 }), MoveDirection.Right, cfg);
+                AssertEqual(1, scope.Candidates.Count, "skipped process excluded");
+                AssertEqual(new IntPtr(102), scope.Candidates[0].Handle, "only code included");
+            });
+
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "\nSummary: {0} passed, {1} failed.", _passed, _failed));
             return _failed == 0 ? 0 : 1;
         }
