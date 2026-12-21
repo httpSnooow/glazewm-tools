@@ -417,6 +417,101 @@ namespace GlazeWindowAnimations.Tests
                 finally { if (File.Exists(journal)) File.Delete(journal); }
             });
 
+            Run("WindowHider_JournalRejectsCorruptUpdateLayeredLine", delegate
+            {
+                HiddenWindowSnapshot parsed;
+                AssertTrue(!HiddenWindowSnapshot.TryParseLine("3001|1|524288|0|0|255|0", out parsed), "hadLayered=1,hadLwa=0 rejected");
+
+                FakeStyleBackend backend = new FakeStyleBackend();
+                IntPtr ulwHwnd = new IntPtr(3001);
+                backend.Register(ulwHwnd, 0x00080000L, false, 0, 255, 0);
+                string journal = Path.Combine(Path.GetTempPath(), "test-wa-journal-6.txt");
+                File.WriteAllText(journal, "3001|1|524288|0|0|255|0\r\n");
+                try
+                {
+                    using (WindowHider hider = new WindowHider(backend, journal))
+                    {
+                        int restored = hider.RecoverFromJournal();
+                        AssertEqual(0, restored, "corrupt ULW line not restored");
+                        AssertEqual(0, backend.SetLwaCalls, "ULW window never mutated");
+                    }
+                }
+                finally { if (File.Exists(journal)) File.Delete(journal); }
+            });
+
+            Run("WindowHider_JournalAtomicWrite_LeavesNoTempFile", delegate
+            {
+                FakeStyleBackend backend = new FakeStyleBackend();
+                IntPtr h1 = new IntPtr(4001);
+                IntPtr h2 = new IntPtr(4002);
+                backend.Register(h1, 0x00000100L, false, 0, 255, 0);
+                backend.Register(h2, 0x00000100L, false, 0, 255, 0);
+                string journal = Path.Combine(Path.GetTempPath(), "test-wa-journal-7.txt");
+                string tmp = journal + ".tmp";
+                try
+                {
+                    using (WindowHider hider = new WindowHider(backend, journal))
+                    {
+                        AssertTrue(hider.TryHide(h1), "hide h1");
+                        AssertTrue(hider.TryHide(h2), "hide h2");
+                        AssertTrue(File.Exists(journal), "journal exists");
+                        AssertTrue(!File.Exists(tmp), "atomic tmp cleaned up");
+                        string[] lines = File.ReadAllLines(journal);
+                        AssertEqual(2, lines.Length, "both handles persisted");
+                    }
+                }
+                finally
+                {
+                    if (File.Exists(journal)) File.Delete(journal);
+                    if (File.Exists(tmp)) File.Delete(tmp);
+                }
+            });
+
+            Run("Planner_MidFlightRetarget_SeparatesEvalTimeFromStartTime", delegate
+            {
+                AnimationConfig cfg = AnimationConfig.CreateDefault();
+                cfg.DurationMs = 200;
+                cfg.BezierX1 = 0.0; cfg.BezierY1 = 0.0; cfg.BezierX2 = 1.0; cfg.BezierY2 = 1.0;
+
+                ActiveWindowAnimation midFlight = new ActiveWindowAnimation(
+                    "w1", new IntPtr(101),
+                    new IntRect(0, 50, 960, 1140),
+                    new IntRect(960, 50, 960, 1140),
+                    1000, true);
+
+                WindowNode w1Post = new WindowNode("w1", new IntPtr(101), "wezterm", "tiling", "shown", true, new IntRect(0, 50, 960, 1140));
+                GlazeTree postTree = new GlazeTree(new List<MonitorNode> {
+                    new MonitorNode("m1", true, new IntRect(0, 0, 1920, 1200), new List<WorkspaceNode> {
+                        new WorkspaceNode("ws1", "1", true, true, new List<WindowNode> { w1Post })
+                    })
+                });
+
+                Dictionary<IntPtr, ActiveWindowAnimation> active = new Dictionary<IntPtr, ActiveWindowAnimation> {
+                    { new IntPtr(101), midFlight }
+                };
+
+                // Pre-IPC eval at 1050ms (X=240), post-IPC start at 1065ms (new curve starts cleanly at 1065ms)
+                DiffPlan plan = AnimationPlanner.BuildDiffPlan(
+                    new List<WindowNode>(),
+                    new Dictionary<IntPtr, IntRect>(),
+                    active,
+                    postTree,
+                    1050,
+                    1065,
+                    cfg);
+
+                AssertEqual(1, plan.Animations.Count, "retargeted animation count");
+                AssertEqual(240, plan.Animations[0].StartRect.X, "starts at pre-IPC displayed X=240");
+                AssertEqual(1065L, plan.Animations[0].StartTimeMs, "starts new clock at post-IPC 1065ms");
+            });
+
+            Run("IpcClient_RetryPolicy_NeverRetriesSentMutatingCommand", delegate
+            {
+                AssertTrue(GlazeIpcClient.ShouldRetry(true, true), "read query may retry after send");
+                AssertTrue(GlazeIpcClient.ShouldRetry(false, false), "mutating command may retry if not sent yet");
+                AssertTrue(!GlazeIpcClient.ShouldRetry(false, true), "mutating command MUST NOT retry after send");
+            });
+
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "\nSummary: {0} passed, {1} failed.", _passed, _failed));
             return _failed == 0 ? 0 : 1;
         }

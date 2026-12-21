@@ -192,6 +192,18 @@ namespace GlazeWindowAnimations
             long nowMs,
             AnimationConfig config)
         {
+            return BuildDiffPlan(candidates, preVisualRects, existingMidFlight, postTree, nowMs, nowMs, config);
+        }
+
+        public static DiffPlan BuildDiffPlan(
+            List<WindowNode> candidates,
+            Dictionary<IntPtr, IntRect> preVisualRects,
+            Dictionary<IntPtr, ActiveWindowAnimation> existingMidFlight,
+            GlazeTree postTree,
+            long evalNowMs,
+            long startNowMs,
+            AnimationConfig config)
+        {
             List<ActiveWindowAnimation> animations = new List<ActiveWindowAnimation>();
             List<IntPtr> unchanged = new List<IntPtr>();
             HashSet<IntPtr> processed = new HashSet<IntPtr>();
@@ -216,7 +228,8 @@ namespace GlazeWindowAnimations
                         fallbackPre,
                         existingMidFlight,
                         postTree,
-                        nowMs,
+                        evalNowMs,
+                        startNowMs,
                         config,
                         threshold,
                         animations,
@@ -237,7 +250,8 @@ namespace GlazeWindowAnimations
                         kv.Value.StartRect,
                         existingMidFlight,
                         postTree,
-                        nowMs,
+                        evalNowMs,
+                        startNowMs,
                         config,
                         threshold,
                         animations,
@@ -264,7 +278,8 @@ namespace GlazeWindowAnimations
             IntRect preRect,
             Dictionary<IntPtr, ActiveWindowAnimation> existingMidFlight,
             GlazeTree postTree,
-            long nowMs,
+            long evalNowMs,
+            long startNowMs,
             AnimationConfig config,
             int threshold,
             List<ActiveWindowAnimation> animations,
@@ -279,7 +294,7 @@ namespace GlazeWindowAnimations
 
             bool wasMidFlight = existingMidFlight != null && existingMidFlight.ContainsKey(hwnd);
             IntRect startRect = wasMidFlight
-                ? existingMidFlight[hwnd].EvaluateRect(nowMs, config)
+                ? existingMidFlight[hwnd].EvaluateRect(evalNowMs, config)
                 : preRect;
             IntRect targetRect = postWin.Bounds;
 
@@ -301,7 +316,7 @@ namespace GlazeWindowAnimations
                 hwnd,
                 startRect,
                 targetRect,
-                nowMs,
+                startNowMs,
                 postWin.HasFocus));
         }
 

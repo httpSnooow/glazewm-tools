@@ -11,6 +11,8 @@ namespace GlazeWindowAnimations
         private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_NOACTIVATE = 0x08000000;
         private const int WS_EX_TRANSPARENT = 0x00000020;
+        private const int WS_EX_LAYERED = 0x00080000;
+        private const uint LWA_ALPHA = 0x00000002;
 
         private const int WM_PAINT = 0x000F;
         private const int WM_ERASEBKGND = 0x0014;
@@ -128,19 +130,23 @@ namespace GlazeWindowAnimations
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
 
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
+
         public SpriteWindow()
         {
             CreateParams cp = new CreateParams();
             cp.Caption = "GlazeWM Window Animation Sprite";
             cp.Style = WS_POPUP;
-            // Intentionally non-topmost so sprites stay above tiled windows and below Zebar/focus-trail.
-            cp.ExStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+            // Non-topmost + WS_EX_LAYERED|WS_EX_TRANSPARENT: click-through across processes, above tiled windows, below Zebar/focus-trail.
+            cp.ExStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED;
             cp.X = -32000;
             cp.Y = -32000;
             cp.Width = 1;
             cp.Height = 1;
             CreateHandle(cp);
 
+            SetLayeredWindowAttributes(Handle, 0, 255, LWA_ALPHA);
             int disableTransitions = 1;
             DwmSetWindowAttribute(Handle, DWMWA_TRANSITIONS_FORCEDISABLED, ref disableTransitions, sizeof(int));
             ApplyCornerStyle(true);

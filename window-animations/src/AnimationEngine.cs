@@ -90,26 +90,42 @@ namespace GlazeWindowAnimations
 
             _abortRequested = false;
             _queuedRetargets.Clear();
+            MoveDirection? nextDirection = direction;
 
-            Stopwatch clock = Stopwatch.StartNew();
-            try
+            while (nextDirection.HasValue && !_disposed)
             {
-                if (!BeginOrRetargetMove(direction, clock, false))
-                    return;
+                MoveDirection currentDir = nextDirection.Value;
+                nextDirection = null;
 
-                RunAnimationLoop(clock);
-            }
-            catch (Exception ex)
-            {
-                Log("AnimationEngine error: " + ex.Message);
-            }
-            finally
-            {
-                SetWatcherArmed(false);
-                _inLoop = false;
+                Stopwatch clock = Stopwatch.StartNew();
+                try
+                {
+                    if (BeginOrRetargetMove(currentDir, clock, false))
+                    {
+                        RunAnimationLoop(clock);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log("AnimationEngine error: " + ex.Message);
+                }
+                finally
+                {
+                    SetWatcherArmed(false);
+                    _inLoop = false;
+                    CleanupAllImmediate();
+                }
+
+                if (!_abortRequested && _queuedRetargets.Count > 0)
+                {
+                    nextDirection = _queuedRetargets.Dequeue();
+                }
+                else
+                {
+                    _queuedRetargets.Clear();
+                }
+
                 _abortRequested = false;
-                _queuedRetargets.Clear();
-                CleanupAllImmediate();
             }
         }
 
@@ -186,6 +202,9 @@ namespace GlazeWindowAnimations
                 }
             }
 
+            // Freeze mid-flight evaluation timestamp BEFORE blocking IPC round-trip so sprites never jump forward.
+            long evalNowMs = clock.ElapsedMilliseconds;
+
             // Pause abort watcher while our own IPC move runs so our command never self-aborts.
             SetWatcherArmed(false);
             string moveCmd = "command move --direction " + CliOptions.DirectionToCliArg(direction);
@@ -204,7 +223,7 @@ namespace GlazeWindowAnimations
                 return false;
             }
 
-            long nowMs = clock.ElapsedMilliseconds;
+            long startNowMs = clock.ElapsedMilliseconds;
             List<WindowNode> trackedCandidates = new List<WindowNode>();
             for (int i = 0; i < scope.Candidates.Count; i++)
             {
@@ -217,7 +236,8 @@ namespace GlazeWindowAnimations
                 preVisualRects,
                 _activeAnims,
                 postTree,
-                nowMs,
+                evalNowMs,
+                startNowMs,
                 _config);
 
             for (int i = 0; i < plan.UnchangedHandles.Count; i++)
@@ -329,15 +349,7 @@ namespace GlazeWindowAnimations
                     break;
                 WaitNextFrame(clock, _config.UseVsync, fallbackIntervalMs);
             }
-
-            // If a late keypress arrived during the handoff delay, process it cleanly after tearing down sprites.
-            if (!_abortRequested && _queuedRetargets.Count > 0)
-            {
-                MoveDirection lateDir = _queuedRetargets.Dequeue();
-                CleanupAllImmediate();
-                _inLoop = false;
-                HandleMoveTrigger(lateDir);
-            }
+            // Any late keypress queued during handoff is drained iteratively by HandleMoveTrigger after cleanup.
         }
 
         private List<ActiveWindowAnimation> BuildOrderedActiveList()

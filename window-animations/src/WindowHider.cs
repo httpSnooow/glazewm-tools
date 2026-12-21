@@ -82,6 +82,10 @@ namespace GlazeWindowAnimations
             if (!uint.TryParse(parts[6], NumberStyles.Integer, CultureInfo.InvariantCulture, out lwaFlags))
                 return false;
 
+            // A valid Hide snapshot never has WS_EX_LAYERED without LWA attributes (UpdateLayeredWindow).
+            if (hadLayeredInt != 0 && hadLwaInt == 0)
+                return false;
+
             snapshot = new HiddenWindowSnapshot(
                 new IntPtr(hwndLong),
                 hadLayeredInt != 0,
@@ -108,6 +112,9 @@ namespace GlazeWindowAnimations
     {
         private const int GWL_EXSTYLE = -20;
         private const int DWMWA_CLOAKED = 14;
+
+        [DllImport("kernel32.dll")]
+        private static extern void SetLastError(uint dwErrCode);
 
         [DllImport("user32.dll", EntryPoint = "IsWindow")]
         private static extern bool Win32IsWindow(IntPtr hWnd);
@@ -157,7 +164,7 @@ namespace GlazeWindowAnimations
 
         public bool SetExStyle(IntPtr hwnd, long exStyle)
         {
-            Marshal.GetLastWin32Error();
+            SetLastError(0);
             if (IntPtr.Size == 8)
             {
                 IntPtr prev = SetWindowLongPtr64(hwnd, GWL_EXSTYLE, new IntPtr(exStyle));
@@ -335,6 +342,10 @@ namespace GlazeWindowAnimations
             if (snap == null || !_backend.IsWindow(snap.Handle))
                 return;
 
+            // Never mutate an UpdateLayeredWindow snapshot even if constructed externally.
+            if (snap.HadLayeredStyle && !snap.HadLwa)
+                return;
+
             try
             {
                 if (snap.HadLayeredStyle && snap.HadLwa)
@@ -378,10 +389,28 @@ namespace GlazeWindowAnimations
                 {
                     sb.AppendLine(snap.SerializeLine());
                 }
-                File.WriteAllText(_journalPath, sb.ToString());
+                string tmpPath = _journalPath + ".tmp";
+                File.WriteAllText(tmpPath, sb.ToString());
+                if (File.Exists(_journalPath))
+                {
+                    File.Replace(tmpPath, _journalPath, null, true);
+                }
+                else
+                {
+                    File.Move(tmpPath, _journalPath);
+                }
             }
             catch
             {
+                try
+                {
+                    string tmpPath = _journalPath + ".tmp";
+                    if (File.Exists(tmpPath))
+                        File.Delete(tmpPath);
+                }
+                catch
+                {
+                }
             }
         }
 

@@ -42,7 +42,7 @@ namespace GlazeWindowAnimations
 
         public GlazeTree QueryMonitorsSync(int timeoutMs)
         {
-            string json = SendRequestSync("query monitors", timeoutMs);
+            string json = SendRequestSync("query monitors", timeoutMs, true);
             if (string.IsNullOrEmpty(json))
                 return null;
             return GlazeMonitorsParser.Parse(json);
@@ -50,18 +50,29 @@ namespace GlazeWindowAnimations
 
         public bool SendCommandSync(string command, int timeoutMs)
         {
-            string resp = SendRequestSync(command, timeoutMs);
+            // Never retry a mutating WM command after the frame was already transmitted.
+            string resp = SendRequestSync(command, timeoutMs, false);
             return !string.IsNullOrEmpty(resp);
         }
 
+        public static bool ShouldRetry(bool allowRetryAfterSend, bool requestSent)
+        {
+            return allowRetryAfterSend || !requestSent;
+        }
+
         public string SendRequestSync(string request, int timeoutMs)
+        {
+            return SendRequestSync(request, timeoutMs, true);
+        }
+
+        public string SendRequestSync(string request, int timeoutMs, bool allowRetryAfterSend)
         {
             if (_disposed || string.IsNullOrWhiteSpace(request))
                 return null;
 
             try
             {
-                return Task.Run(async () => await SendRequestAsync(request, timeoutMs).ConfigureAwait(false))
+                return Task.Run(async () => await SendRequestAsync(request, timeoutMs, allowRetryAfterSend).ConfigureAwait(false))
                     .GetAwaiter()
                     .GetResult();
             }
@@ -72,30 +83,35 @@ namespace GlazeWindowAnimations
             }
         }
 
-        private async Task<string> SendRequestAsync(string request, int timeoutMs)
+        private async Task<string> SendRequestAsync(string request, int timeoutMs, bool allowRetryAfterSend)
         {
             await _gate.WaitAsync().ConfigureAwait(false);
             try
             {
-                for (int attempt = 0; attempt < 2; attempt++)
+                int totalTimeout = timeoutMs > 0 ? timeoutMs : 1500;
+                using (CancellationTokenSource totalCts = new CancellationTokenSource(totalTimeout))
                 {
-                    using (CancellationTokenSource timeoutCts = new CancellationTokenSource(timeoutMs > 0 ? timeoutMs : 1500))
+                    for (int attempt = 0; attempt < 2; attempt++)
                     {
+                        bool requestSent = false;
                         try
                         {
-                            await EnsureConnectedAsync(timeoutCts.Token).ConfigureAwait(false);
-                            string payload = await SendAndReceiveClientResponseAsync(request, timeoutCts.Token).ConfigureAwait(false);
+                            await EnsureConnectedAsync(totalCts.Token).ConfigureAwait(false);
+                            string payload = await SendAndReceiveClientResponseAsync(request, totalCts.Token, delegate { requestSent = true; }).ConfigureAwait(false);
                             if (!string.IsNullOrEmpty(payload))
                                 return payload;
 
                             ResetSocket();
+                            if (!ShouldRetry(allowRetryAfterSend, requestSent))
+                                return null;
                         }
                         catch (Exception ex)
                         {
                             ResetSocket();
-                            if (attempt == 1)
+                            if (attempt == 1 || !ShouldRetry(allowRetryAfterSend, requestSent) || totalCts.IsCancellationRequested)
                             {
                                 Log("IPC error (" + request + "): " + ex.Message);
+                                return null;
                             }
                         }
                     }
@@ -130,7 +146,7 @@ namespace GlazeWindowAnimations
             }
         }
 
-        private async Task<string> SendAndReceiveClientResponseAsync(string command, CancellationToken ct)
+        private async Task<string> SendAndReceiveClientResponseAsync(string command, CancellationToken ct, Action onSent)
         {
             ClientWebSocket ws = _ws;
             if (ws == null || ws.State != WebSocketState.Open)
@@ -138,6 +154,8 @@ namespace GlazeWindowAnimations
 
             byte[] bytes = Encoding.UTF8.GetBytes(command);
             await ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
+            if (onSent != null)
+                onSent();
 
             while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
             {
