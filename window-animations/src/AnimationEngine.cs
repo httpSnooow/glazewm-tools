@@ -150,7 +150,7 @@ namespace GlazeWindowAnimations
             }
 
             // Capture any candidate windows not already held in active sprites.
-            List<KeyValuePair<IntPtr, IntRect>> toCapture = new List<KeyValuePair<IntPtr, IntRect>>();
+            List<CaptureTarget> toCapture = new List<CaptureTarget>();
             Dictionary<IntPtr, IntRect> preVisualRects = new Dictionary<IntPtr, IntRect>();
 
             for (int i = 0; i < scope.Candidates.Count; i++)
@@ -161,7 +161,8 @@ namespace GlazeWindowAnimations
 
                 IntRect visual = ScreenCapture.GetVisualRect(cand.Handle, cand.Bounds);
                 preVisualRects[cand.Handle] = visual;
-                toCapture.Add(new KeyValuePair<IntPtr, IntRect>(cand.Handle, visual));
+                double opacity = _config.GetProcessOpacity(cand.ProcessName);
+                toCapture.Add(new CaptureTarget(cand.Handle, visual, opacity));
             }
 
             if (toCapture.Count > 0)
@@ -169,6 +170,7 @@ namespace GlazeWindowAnimations
                 Dictionary<IntPtr, CapturedSpriteBitmap> captured = ScreenCapture.CaptureWindows(toCapture);
                 List<KeyValuePair<SpriteWindow, IntRect>> initialBatch = new List<KeyValuePair<SpriteWindow, IntRect>>();
                 List<IntPtr> newlyCapturedHandles = new List<IntPtr>();
+                int radius = _config.RoundedCorners ? _config.CornerRadiusPx : 0;
 
                 foreach (KeyValuePair<IntPtr, CapturedSpriteBitmap> kv in captured)
                 {
@@ -179,7 +181,7 @@ namespace GlazeWindowAnimations
                         continue;
                     }
 
-                    sprite.AttachBitmap(kv.Value, _config.StretchMode, _config.RoundedCorners);
+                    sprite.AttachBitmap(kv.Value, _config.ResizeMode, radius);
                     _activeSprites[kv.Key] = sprite;
                     newlyCapturedHandles.Add(kv.Key);
                     initialBatch.Add(new KeyValuePair<SpriteWindow, IntRect>(sprite, kv.Value.VisualRect));
@@ -450,15 +452,16 @@ namespace GlazeWindowAnimations
             {
                 SpriteWindow s1 = pool.Acquire();
                 SpriteWindow s2 = pool.Acquire();
+                int radius = cfg.RoundedCorners ? cfg.CornerRadiusPx : 0;
 
                 s1.AttachBitmap(
-                    ScreenCapture.CreateSyntheticCard(left50, Color.FromArgb(25, 23, 36), Color.FromArgb(235, 188, 186), "Focused Window (WezTerm)"),
-                    cfg.StretchMode,
-                    cfg.RoundedCorners);
+                    ScreenCapture.CreateSyntheticCard(left50, Color.FromArgb(9, 19, 24), Color.FromArgb(56, 196, 229), "Focused Window (WezTerm 70%)", 0.70),
+                    cfg.ResizeMode,
+                    radius);
                 s2.AttachBitmap(
-                    ScreenCapture.CreateSyntheticCard(right50, Color.FromArgb(31, 29, 46), Color.FromArgb(156, 207, 216), "Sibling Window (Code)"),
-                    cfg.StretchMode,
-                    cfg.RoundedCorners);
+                    ScreenCapture.CreateSyntheticCard(right50, Color.FromArgb(31, 29, 46), Color.FromArgb(156, 207, 216), "Sibling Window (Code 100%)", 1.0),
+                    cfg.ResizeMode,
+                    radius);
 
                 List<KeyValuePair<SpriteWindow, IntRect>> init = new List<KeyValuePair<SpriteWindow, IntRect>>
                 {

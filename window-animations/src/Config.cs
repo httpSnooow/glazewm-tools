@@ -21,6 +21,12 @@ namespace GlazeWindowAnimations
         Fast = 1
     }
 
+    public enum ResizeMode
+    {
+        Crop = 0,
+        Stretch = 1
+    }
+
     public sealed class AnimationConfig
     {
         public int DurationMs { get; set; }
@@ -30,16 +36,34 @@ namespace GlazeWindowAnimations
         public double BezierY2 { get; set; }
         public int TriggerThresholdPx { get; set; }
         public bool RoundedCorners { get; set; }
+        public int CornerRadiusPx { get; set; }
         public bool UseVsync { get; set; }
         public int FallbackFps { get; set; }
         public int HandoffDelayFrames { get; set; }
         public StretchMode StretchMode { get; set; }
+        public ResizeMode ResizeMode { get; set; }
         public bool FocusedOnTop { get; set; }
         public string IpcUri { get; set; }
         public HashSet<string> SkipProcesses { get; set; }
+        public Dictionary<string, double> ProcessOpacity { get; set; }
+
+        public double GetProcessOpacity(string processName)
+        {
+            if (string.IsNullOrWhiteSpace(processName) || ProcessOpacity == null)
+                return 1.0;
+
+            double val;
+            if (ProcessOpacity.TryGetValue(processName.Trim(), out val))
+                return ClampDouble(val, 0.15, 1.0);
+
+            return 1.0;
+        }
 
         public static AnimationConfig CreateDefault()
         {
+            Dictionary<string, double> defaultOpacity = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            defaultOpacity["wezterm-gui"] = 0.70;
+
             return new AnimationConfig
             {
                 DurationMs = 180,
@@ -49,13 +73,16 @@ namespace GlazeWindowAnimations
                 BezierY2 = 1.05,
                 TriggerThresholdPx = 10,
                 RoundedCorners = true,
+                CornerRadiusPx = 8,
                 UseVsync = true,
                 FallbackFps = 144,
                 HandoffDelayFrames = 2,
                 StretchMode = StretchMode.Halftone,
+                ResizeMode = ResizeMode.Crop,
                 FocusedOnTop = true,
                 IpcUri = "ws://127.0.0.1:6123",
-                SkipProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                SkipProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                ProcessOpacity = defaultOpacity
             };
         }
 
@@ -101,6 +128,9 @@ namespace GlazeWindowAnimations
                 if (TryGetBool(root, "roundedCorners", out boolVal))
                     cfg.RoundedCorners = boolVal;
 
+                if (TryGetInt(root, "cornerRadiusPx", out intVal))
+                    cfg.CornerRadiusPx = ClampInt(intVal, 0, 32);
+
                 if (TryGetBool(root, "useVsync", out boolVal))
                     cfg.UseVsync = boolVal;
 
@@ -122,6 +152,31 @@ namespace GlazeWindowAnimations
                         cfg.StretchMode = StretchMode.Fast;
                     else
                         cfg.StretchMode = StretchMode.Halftone;
+                }
+
+                if (TryGetString(root, "resizeMode", out strVal))
+                {
+                    if (string.Equals(strVal.Trim(), "stretch", StringComparison.OrdinalIgnoreCase))
+                        cfg.ResizeMode = ResizeMode.Stretch;
+                    else
+                        cfg.ResizeMode = ResizeMode.Crop;
+                }
+
+                object opacityObj;
+                if (TryGetValueIgnoreCase(root, "processOpacity", out opacityObj))
+                {
+                    Dictionary<string, object> opDict = opacityObj as Dictionary<string, object>;
+                    if (opDict != null)
+                    {
+                        foreach (KeyValuePair<string, object> kv in opDict)
+                        {
+                            double opVal;
+                            if (!string.IsNullOrWhiteSpace(kv.Key) && TryToDouble(kv.Value, out opVal))
+                            {
+                                cfg.ProcessOpacity[kv.Key.Trim()] = ClampDouble(opVal, 0.15, 1.0);
+                            }
+                        }
+                    }
                 }
 
                 object bezierObj;

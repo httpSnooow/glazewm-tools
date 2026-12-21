@@ -12,10 +12,7 @@ namespace GlazeWindowAnimations
         private const int WS_EX_NOACTIVATE = 0x08000000;
         private const int WS_EX_TRANSPARENT = 0x00000020;
         private const int WS_EX_LAYERED = 0x00080000;
-        private const uint LWA_ALPHA = 0x00000002;
 
-        private const int WM_PAINT = 0x000F;
-        private const int WM_ERASEBKGND = 0x0014;
         private const int WM_MOUSEACTIVATE = 0x0021;
         private const int MA_NOACTIVATE = 3;
         private const int WM_NCHITTEST = 0x0084;
@@ -25,15 +22,25 @@ namespace GlazeWindowAnimations
         private const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
         private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         private const int DWMWCP_DONOTROUND = 1;
-        private const int DWMWCP_ROUND = 2;
 
-        private const int COLORONCOLOR = 3;
-        private const int HALFTONE = 4;
-        private const uint SRCCOPY = 0x00CC0020;
+        private const byte AC_SRC_OVER = 0x00;
+        private const byte AC_SRC_ALPHA = 0x01;
+        private const int ULW_ALPHA = 0x00000002;
+        private const uint DIB_RGB_COLORS = 0;
+        private const uint BI_RGB = 0;
 
         private CapturedSpriteBitmap _bitmap;
-        private StretchMode _stretchMode = StretchMode.Halftone;
-        private bool _roundedCorners = true;
+        private ResizeMode _resizeMode = ResizeMode.Crop;
+        private int _cornerRadiusPx = 8;
+
+        // Reusable top-down 32bpp premultiplied DIBSection for zero-flicker UpdateLayeredWindow
+        private IntPtr _memDc = IntPtr.Zero;
+        private IntPtr _hBitmap = IntPtr.Zero;
+        private IntPtr _oldBitmap = IntPtr.Zero;
+        private IntPtr _dibBits = IntPtr.Zero;
+        private int _surfaceWidth;
+        private int _surfaceHeight;
+        private int[] _scratchBuffer;
         private bool _disposed;
 
         public IntRect CurrentRect { get; internal set; }
@@ -41,50 +48,73 @@ namespace GlazeWindowAnimations
         public IntPtr Hwnd { get { return Handle; } }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct RECT
-        {
-            public int Left;
-            public int Top;
-            public int Right;
-            public int Bottom;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct PAINTSTRUCT
-        {
-            public IntPtr hdc;
-            public bool fErase;
-            public RECT rcPaint;
-            public bool fRestore;
-            public bool fIncUpdate;
-            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
-            public byte[] rgbReserved;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
         private struct POINT
         {
             public int X;
             public int Y;
+            public POINT(int x, int y) { X = x; Y = y; }
         }
 
-        [DllImport("user32.dll")]
-        private static extern IntPtr BeginPaint(IntPtr hWnd, out PAINTSTRUCT lpPaint);
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SIZE
+        {
+            public int CX;
+            public int CY;
+            public SIZE(int cx, int cy) { CX = cx; CY = cy; }
+        }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct BLENDFUNCTION
+        {
+            public byte BlendOp;
+            public byte BlendFlags;
+            public byte SourceConstantAlpha;
+            public byte AlphaFormat;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BITMAPINFOHEADER
+        {
+            public uint biSize;
+            public int biWidth;
+            public int biHeight;
+            public ushort biPlanes;
+            public ushort biBitCount;
+            public uint biCompression;
+            public uint biSizeImage;
+            public int biXPelsPerMeter;
+            public int biYPelsPerMeter;
+            public uint biClrUsed;
+            public uint biClrImportant;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BITMAPINFO
+        {
+            public BITMAPINFOHEADER bmiHeader;
+            public uint bmiColors;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool UpdateLayeredWindow(
+            IntPtr hwnd,
+            IntPtr hdcDst,
+            ref POINT pptDst,
+            ref SIZE psize,
+            IntPtr hdcSrc,
+            ref POINT pptSrc,
+            int crKey,
+            ref BLENDFUNCTION pblend,
+            int dwFlags);
 
         [DllImport("user32.dll")]
-        private static extern bool EndPaint(IntPtr hWnd, ref PAINTSTRUCT lpPaint);
+        private static extern IntPtr GetDC(IntPtr hWnd);
 
         [DllImport("user32.dll")]
-        private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+        private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
 
         [DllImport("user32.dll")]
         private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-
-        [DllImport("user32.dll")]
-        private static extern bool InvalidateRect(IntPtr hWnd, IntPtr lpRect, bool bErase);
-
-        [DllImport("user32.dll")]
-        private static extern bool UpdateWindow(IntPtr hWnd);
 
         [DllImport("gdi32.dll")]
         private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
@@ -96,42 +126,19 @@ namespace GlazeWindowAnimations
         private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
 
         [DllImport("gdi32.dll")]
-        private static extern int SetStretchBltMode(IntPtr hdc, int iStretchMode);
+        private static extern bool DeleteObject(IntPtr hObject);
 
         [DllImport("gdi32.dll")]
-        private static extern bool SetBrushOrgEx(IntPtr hdc, int nXOrg, int nYOrg, out POINT lppt);
-
-        [DllImport("gdi32.dll")]
-        private static extern bool BitBlt(
-            IntPtr hdcDest,
-            int nXDest,
-            int nYDest,
-            int nWidth,
-            int nHeight,
-            IntPtr hdcSrc,
-            int nXSrc,
-            int nYSrc,
-            uint dwRop);
-
-        [DllImport("gdi32.dll")]
-        private static extern bool StretchBlt(
-            IntPtr hdcDest,
-            int nXOriginDest,
-            int nYOriginDest,
-            int nWidthDest,
-            int nHeightDest,
-            IntPtr hdcSrc,
-            int nXOriginSrc,
-            int nYOriginSrc,
-            int nWidthSrc,
-            int nHeightSrc,
-            uint dwRop);
+        private static extern IntPtr CreateDIBSection(
+            IntPtr hdc,
+            ref BITMAPINFO pbmi,
+            uint iUsage,
+            out IntPtr ppvBits,
+            IntPtr hSection,
+            uint dwOffset);
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
 
         public SpriteWindow()
         {
@@ -146,34 +153,22 @@ namespace GlazeWindowAnimations
             cp.Height = 1;
             CreateHandle(cp);
 
-            SetLayeredWindowAttributes(Handle, 0, 255, LWA_ALPHA);
             int disableTransitions = 1;
             DwmSetWindowAttribute(Handle, DWMWA_TRANSITIONS_FORCEDISABLED, ref disableTransitions, sizeof(int));
-            ApplyCornerStyle(true);
+            // Per-pixel alpha channel renders antialiased rounded corners without DWM double-clipping.
+            int noDwmRound = DWMWCP_DONOTROUND;
+            DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref noDwmRound, sizeof(int));
+
             ShowWindow(Handle, SW_HIDE);
             IsVisible = false;
         }
 
-        public void AttachBitmap(CapturedSpriteBitmap bmp, StretchMode mode, bool roundedCorners)
+        public void AttachBitmap(CapturedSpriteBitmap bmp, ResizeMode resizeMode, int cornerRadiusPx)
         {
             ReleaseBitmap();
             _bitmap = bmp;
-            _stretchMode = mode;
-            if (_roundedCorners != roundedCorners)
-            {
-                _roundedCorners = roundedCorners;
-                ApplyCornerStyle(roundedCorners);
-            }
-            if (Handle != IntPtr.Zero)
-                InvalidateRect(Handle, IntPtr.Zero, false);
-        }
-
-        public void ForceRepaintNow()
-        {
-            if (_disposed || Handle == IntPtr.Zero)
-                return;
-            InvalidateRect(Handle, IntPtr.Zero, false);
-            UpdateWindow(Handle);
+            _resizeMode = resizeMode;
+            _cornerRadiusPx = Math.Max(0, cornerRadiusPx);
         }
 
         public void ReleaseBitmap()
@@ -198,12 +193,158 @@ namespace GlazeWindowAnimations
             CurrentRect = new IntRect(0, 0, 0, 0);
         }
 
-        private void ApplyCornerStyle(bool rounded)
+        internal bool PresentSurface(IntRect rect)
         {
-            if (Handle == IntPtr.Zero)
-                return;
-            int pref = rounded ? DWMWCP_ROUND : DWMWCP_DONOTROUND;
-            DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
+            if (_disposed || Handle == IntPtr.Zero || _bitmap == null || _bitmap.Pixels == null || rect.IsEmpty)
+                return false;
+
+            int dstW = rect.Width;
+            int dstH = rect.Height;
+            if (!EnsureSurface(dstW, dstH))
+                return false;
+
+            int pixelCount = dstW * dstH;
+            if (_scratchBuffer == null || _scratchBuffer.Length < pixelCount)
+                _scratchBuffer = new int[pixelCount];
+
+            if (dstW == _bitmap.Width && dstH == _bitmap.Height)
+            {
+                Array.Copy(_bitmap.Pixels, 0, _scratchBuffer, 0, pixelCount);
+            }
+            else if (_resizeMode == ResizeMode.Stretch)
+            {
+                PixelSurfaceOps.BlitStretchNearest(_bitmap.Pixels, _bitmap.Width, _bitmap.Height, _scratchBuffer, dstW, dstH);
+            }
+            else
+            {
+                PixelSurfaceOps.BlitCropOrPad(
+                    _bitmap.Pixels,
+                    _bitmap.Width,
+                    _bitmap.Height,
+                    _scratchBuffer,
+                    dstW,
+                    dstH,
+                    _bitmap.BackgroundPremul);
+            }
+
+            if (_cornerRadiusPx > 0)
+            {
+                PixelSurfaceOps.ApplyRoundedCornerMask(_scratchBuffer, dstW, dstH, _cornerRadiusPx);
+            }
+
+            // Copy rows into the DIBSection (which may have stride > dstW when pooled larger).
+            if (_surfaceWidth == dstW)
+            {
+                Marshal.Copy(_scratchBuffer, 0, _dibBits, pixelCount);
+            }
+            else
+            {
+                int strideBytes = _surfaceWidth * 4;
+                for (int y = 0; y < dstH; y++)
+                {
+                    IntPtr rowPtr = new IntPtr(_dibBits.ToInt64() + (long)y * strideBytes);
+                    Marshal.Copy(_scratchBuffer, y * dstW, rowPtr, dstW);
+                }
+            }
+
+            POINT ptDst = new POINT(rect.X, rect.Y);
+            SIZE sz = new SIZE(dstW, dstH);
+            POINT ptSrc = new POINT(0, 0);
+            BLENDFUNCTION blend = new BLENDFUNCTION
+            {
+                BlendOp = AC_SRC_OVER,
+                BlendFlags = 0,
+                SourceConstantAlpha = 255,
+                AlphaFormat = AC_SRC_ALPHA
+            };
+
+            bool ok = UpdateLayeredWindow(Handle, IntPtr.Zero, ref ptDst, ref sz, _memDc, ref ptSrc, 0, ref blend, ULW_ALPHA);
+            if (ok)
+            {
+                CurrentRect = rect;
+            }
+            return ok;
+        }
+
+        private bool EnsureSurface(int requiredWidth, int requiredHeight)
+        {
+            if (_memDc != IntPtr.Zero && _dibBits != IntPtr.Zero &&
+                requiredWidth <= _surfaceWidth && requiredHeight <= _surfaceHeight)
+            {
+                return true;
+            }
+
+            int newWidth = Math.Max(_surfaceWidth, RoundUp64(requiredWidth));
+            int newHeight = Math.Max(_surfaceHeight, RoundUp64(requiredHeight));
+            ReleaseSurface();
+
+            IntPtr screenDc = GetDC(IntPtr.Zero);
+            if (screenDc == IntPtr.Zero)
+                return false;
+
+            try
+            {
+                _memDc = CreateCompatibleDC(screenDc);
+                if (_memDc == IntPtr.Zero)
+                    return false;
+
+                BITMAPINFO bmi = new BITMAPINFO();
+                bmi.bmiHeader.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER));
+                bmi.bmiHeader.biWidth = newWidth;
+                bmi.bmiHeader.biHeight = -newHeight; // top-down
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = BI_RGB;
+
+                _hBitmap = CreateDIBSection(_memDc, ref bmi, DIB_RGB_COLORS, out _dibBits, IntPtr.Zero, 0);
+                if (_hBitmap == IntPtr.Zero || _dibBits == IntPtr.Zero)
+                {
+                    ReleaseSurface();
+                    return false;
+                }
+
+                _oldBitmap = SelectObject(_memDc, _hBitmap);
+                _surfaceWidth = newWidth;
+                _surfaceHeight = newHeight;
+                return true;
+            }
+            catch
+            {
+                ReleaseSurface();
+                return false;
+            }
+            finally
+            {
+                ReleaseDC(IntPtr.Zero, screenDc);
+            }
+        }
+
+        private void ReleaseSurface()
+        {
+            if (_oldBitmap != IntPtr.Zero && _memDc != IntPtr.Zero)
+            {
+                SelectObject(_memDc, _oldBitmap);
+                _oldBitmap = IntPtr.Zero;
+            }
+            if (_hBitmap != IntPtr.Zero)
+            {
+                DeleteObject(_hBitmap);
+                _hBitmap = IntPtr.Zero;
+            }
+            if (_memDc != IntPtr.Zero)
+            {
+                DeleteDC(_memDc);
+                _memDc = IntPtr.Zero;
+            }
+            _dibBits = IntPtr.Zero;
+            _surfaceWidth = 0;
+            _surfaceHeight = 0;
+        }
+
+        private static int RoundUp64(int value)
+        {
+            int safe = Math.Max(64, value);
+            return (safe + 63) & ~63;
         }
 
         protected override void WndProc(ref Message m)
@@ -218,80 +359,7 @@ namespace GlazeWindowAnimations
                 m.Result = new IntPtr(HTTRANSPARENT);
                 return;
             }
-            if (m.Msg == WM_ERASEBKGND)
-            {
-                m.Result = new IntPtr(1);
-                return;
-            }
-            if (m.Msg == WM_PAINT)
-            {
-                PaintSprite();
-                m.Result = IntPtr.Zero;
-                return;
-            }
-
             base.WndProc(ref m);
-        }
-
-        private void PaintSprite()
-        {
-            PAINTSTRUCT ps;
-            IntPtr hdc = BeginPaint(Handle, out ps);
-            if (hdc == IntPtr.Zero)
-                return;
-
-            try
-            {
-                CapturedSpriteBitmap bmp = _bitmap;
-                if (bmp == null || bmp.HBitmap == IntPtr.Zero || bmp.Width <= 0 || bmp.Height <= 0)
-                    return;
-
-                RECT client;
-                if (!GetClientRect(Handle, out client))
-                    return;
-
-                int dstW = client.Right - client.Left;
-                int dstH = client.Bottom - client.Top;
-                if (dstW <= 0 || dstH <= 0)
-                    return;
-
-                IntPtr srcDc = CreateCompatibleDC(hdc);
-                if (srcDc == IntPtr.Zero)
-                    return;
-
-                IntPtr oldObj = SelectObject(srcDc, bmp.HBitmap);
-                try
-                {
-                    if (dstW == bmp.Width && dstH == bmp.Height)
-                    {
-                        BitBlt(hdc, 0, 0, dstW, dstH, srcDc, 0, 0, SRCCOPY);
-                    }
-                    else
-                    {
-                        if (_stretchMode == StretchMode.Halftone)
-                        {
-                            SetStretchBltMode(hdc, HALFTONE);
-                            POINT prevOrg;
-                            SetBrushOrgEx(hdc, 0, 0, out prevOrg);
-                        }
-                        else
-                        {
-                            SetStretchBltMode(hdc, COLORONCOLOR);
-                        }
-
-                        StretchBlt(hdc, 0, 0, dstW, dstH, srcDc, 0, 0, bmp.Width, bmp.Height, SRCCOPY);
-                    }
-                }
-                finally
-                {
-                    SelectObject(srcDc, oldObj);
-                    DeleteDC(srcDc);
-                }
-            }
-            finally
-            {
-                EndPaint(Handle, ref ps);
-            }
         }
 
         public void Dispose()
@@ -301,6 +369,8 @@ namespace GlazeWindowAnimations
             _disposed = true;
             Hide();
             ReleaseBitmap();
+            ReleaseSurface();
+            _scratchBuffer = null;
             if (Handle != IntPtr.Zero)
             {
                 DestroyHandle();
@@ -312,9 +382,9 @@ namespace GlazeWindowAnimations
     {
         private const int MaxPoolSize = 16;
         private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOMOVE = 0x0002;
         private const uint SWP_NOACTIVATE = 0x0010;
         private const uint SWP_SHOWWINDOW = 0x0040;
-        private const uint SWP_NOCOPYBITS = 0x0100;
         private static readonly IntPtr HWND_TOP = IntPtr.Zero;
 
         private readonly List<SpriteWindow> _all = new List<SpriteWindow>();
@@ -395,12 +465,11 @@ namespace GlazeWindowAnimations
             if (orderedBackToFront == null || orderedBackToFront.Count == 0)
                 return;
 
-            List<SpriteWindow> resizedSprites = new List<SpriteWindow>();
-            IntPtr hdwp = BeginDeferWindowPos(orderedBackToFront.Count);
-            IntPtr insertAfter = HWND_TOP;
+            bool[] updatedByUlw = new bool[orderedBackToFront.Count];
 
-            // Walk front-to-back so the last item (focused window) sits at HWND_TOP and siblings chain below it.
-            for (int i = orderedBackToFront.Count - 1; i >= 0; i--)
+            // Upload new surface pixels ONLY when size changed or on initial presentation.
+            // Equal-size moves skip UpdateLayeredWindow entirely and move purely on DWM GPU via DeferWindowPos.
+            for (int i = 0; i < orderedBackToFront.Count; i++)
             {
                 SpriteWindow sprite = orderedBackToFront[i].Key;
                 IntRect rect = orderedBackToFront[i].Value;
@@ -411,24 +480,34 @@ namespace GlazeWindowAnimations
                                 sprite.CurrentRect.Width == rect.Width &&
                                 sprite.CurrentRect.Height == rect.Height;
 
-                uint flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
-                if (sameSize)
+                if (forceInitialPaint || !sameSize)
                 {
-                    flags |= SWP_NOSIZE;
+                    if (sprite.PresentSurface(rect))
+                        updatedByUlw[i] = true;
                 }
-                else
-                {
-                    flags |= SWP_NOCOPYBITS;
-                    resizedSprites.Add(sprite);
-                }
+            }
 
-                if (hdwp != IntPtr.Zero)
+            // Apply atomic Z-order (focused sprite at HWND_TOP, siblings chained behind it) and GPU moves.
+            IntPtr hdwp = BeginDeferWindowPos(orderedBackToFront.Count);
+            IntPtr insertAfter = HWND_TOP;
+            bool deferFailed = hdwp == IntPtr.Zero;
+
+            for (int i = orderedBackToFront.Count - 1; i >= 0; i--)
+            {
+                SpriteWindow sprite = orderedBackToFront[i].Key;
+                IntRect rect = orderedBackToFront[i].Value;
+                if (sprite == null || sprite.Hwnd == IntPtr.Zero || rect.IsEmpty)
+                    continue;
+
+                uint flags = SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSIZE;
+                if (updatedByUlw[i])
+                    flags |= SWP_NOMOVE;
+
+                if (!deferFailed)
                 {
                     hdwp = DeferWindowPos(hdwp, sprite.Hwnd, insertAfter, rect.X, rect.Y, rect.Width, rect.Height, flags);
-                }
-                else
-                {
-                    SetWindowPos(sprite.Hwnd, insertAfter, rect.X, rect.Y, rect.Width, rect.Height, flags);
+                    if (hdwp == IntPtr.Zero)
+                        deferFailed = true;
                 }
 
                 insertAfter = sprite.Hwnd;
@@ -436,24 +515,26 @@ namespace GlazeWindowAnimations
                 sprite.IsVisible = true;
             }
 
-            if (hdwp != IntPtr.Zero)
+            if (!deferFailed && hdwp != IntPtr.Zero)
             {
                 EndDeferWindowPos(hdwp);
             }
+            else if (deferFailed)
+            {
+                IntPtr fallbackAfter = HWND_TOP;
+                for (int i = orderedBackToFront.Count - 1; i >= 0; i--)
+                {
+                    SpriteWindow sprite = orderedBackToFront[i].Key;
+                    IntRect rect = orderedBackToFront[i].Value;
+                    if (sprite == null || sprite.Hwnd == IntPtr.Zero || rect.IsEmpty)
+                        continue;
 
-            if (forceInitialPaint)
-            {
-                for (int i = 0; i < orderedBackToFront.Count; i++)
-                {
-                    if (orderedBackToFront[i].Key != null)
-                        orderedBackToFront[i].Key.ForceRepaintNow();
-                }
-            }
-            else
-            {
-                for (int i = 0; i < resizedSprites.Count; i++)
-                {
-                    resizedSprites[i].ForceRepaintNow();
+                    uint flags = SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSIZE;
+                    if (updatedByUlw[i])
+                        flags |= SWP_NOMOVE;
+
+                    SetWindowPos(sprite.Hwnd, fallbackAfter, rect.X, rect.Y, rect.Width, rect.Height, flags);
+                    fallbackAfter = sprite.Hwnd;
                 }
             }
         }

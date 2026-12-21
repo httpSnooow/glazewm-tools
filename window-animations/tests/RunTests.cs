@@ -512,6 +512,86 @@ namespace GlazeWindowAnimations.Tests
                 AssertTrue(!GlazeIpcClient.ShouldRetry(false, true), "mutating command MUST NOT retry after send");
             });
 
+            Run("Config_ParsesResizeModeCornerRadiusAndProcessOpacity", delegate
+            {
+                AnimationConfig def = AnimationConfig.CreateDefault();
+                AssertEqual(ResizeMode.Crop, def.ResizeMode, "default resizeMode is Crop");
+                AssertEqual(8, def.CornerRadiusPx, "default cornerRadiusPx is 8");
+                AssertNear(0.7, def.GetProcessOpacity("wezterm-gui"), 1e-6, "default wezterm opacity 0.7");
+                AssertNear(1.0, def.GetProcessOpacity("Code"), 1e-6, "default opaque app 1.0");
+
+                AnimationConfig custom = AnimationConfig.LoadFromJson(
+                    "{\"resizeMode\":\"stretch\",\"cornerRadiusPx\":12,\"processOpacity\":{\"WindowsTerminal\":0.85,\"wezterm-gui\":0.65}}");
+                AssertEqual(ResizeMode.Stretch, custom.ResizeMode, "stretch override");
+                AssertEqual(12, custom.CornerRadiusPx, "cornerRadius override");
+                AssertNear(0.85, custom.GetProcessOpacity("windowsterminal"), 1e-6, "case-insensitive processOpacity");
+                AssertNear(0.65, custom.GetProcessOpacity("wezterm-gui"), 1e-6, "wezterm override");
+            });
+
+            Run("PixelSurface_ReconstructsPremultipliedAlphaAndRoundedCorners", delegate
+            {
+                int w = 40;
+                int h = 40;
+                int bgRgb = unchecked((int)0xFF060E13);
+                int textRgb = unchecked((int)0xFFE8F6F7);
+                int[] pixels = new int[w * h];
+                for (int i = 0; i < pixels.Length; i++)
+                    pixels[i] = bgRgb;
+                pixels[20 * w + 20] = textRgb;
+
+                uint sampledBg = PixelSurfaceOps.SampleBackgroundPremul(pixels, w, h, 0.7);
+                PixelSurfaceOps.ApplyPremultipliedOpacity(pixels, w, h, sampledBg, 0.7);
+                PixelSurfaceOps.ApplyRoundedCornerMask(pixels, w, h, 8);
+
+                // Background interior pixel gets ~70% alpha (179) and keeps premultiplied RGB
+                int interior = pixels[15 * w + 15];
+                int interiorA = (interior >> 24) & 0xFF;
+                AssertTrue(interiorA >= 177 && interiorA <= 181, "bg alpha ~179, got " + interiorA);
+
+                // Bright text pixel stays fully opaque (255)
+                int textPx = pixels[20 * w + 20];
+                AssertEqual(255, (textPx >> 24) & 0xFF, "text pixel stays opaque");
+
+                // Premultiplied invariant: R,G,B <= A for every pixel
+                for (int i = 0; i < pixels.Length; i++)
+                {
+                    int p = pixels[i];
+                    int a = (p >> 24) & 0xFF;
+                    int r = (p >> 16) & 0xFF;
+                    int g = (p >> 8) & 0xFF;
+                    int b = p & 0xFF;
+                    AssertTrue(r <= a && g <= a && b <= a, "premultiplied invariant at " + i);
+                }
+
+                // Extreme outer corners are fully transparent (zero wallpaper bleed)
+                AssertEqual(0, (pixels[0] >> 24) & 0xFF, "top-left corner alpha 0");
+                AssertEqual(0, (pixels[w - 1] >> 24) & 0xFF, "top-right corner alpha 0");
+                AssertEqual(0, (pixels[(h - 1) * w] >> 24) & 0xFF, "bottom-left corner alpha 0");
+                AssertEqual(0, (pixels[h * w - 1] >> 24) & 0xFF, "bottom-right corner alpha 0");
+            });
+
+            Run("PixelSurface_CropAndPad_Preserves1To1PixelsWithoutStretching", delegate
+            {
+                int srcW = 20;
+                int srcH = 20;
+                int[] src = new int[srcW * srcH];
+                int bg = unchecked((int)0xB3060E13);
+                int marker = unchecked((int)0xFFE8F6F7);
+                for (int i = 0; i < src.Length; i++) src[i] = bg;
+                src[5 * srcW + 7] = marker;
+
+                // Shrink: 20x20 -> 12x12 keeps marker at exact (7, 5) with 1:1 scale
+                int[] shrunk = new int[12 * 12];
+                PixelSurfaceOps.BlitCropOrPad(src, srcW, srcH, shrunk, 12, 12, (uint)bg);
+                AssertEqual(marker, shrunk[5 * 12 + 7], "shrink preserves 1:1 pixel coordinates");
+
+                // Grow: 20x20 -> 30x25 keeps marker at exact (7, 5) and pads new area with bg
+                int[] grown = new int[30 * 25];
+                PixelSurfaceOps.BlitCropOrPad(src, srcW, srcH, grown, 30, 25, (uint)bg);
+                AssertEqual(marker, grown[5 * 30 + 7], "grow preserves 1:1 pixel coordinates");
+                AssertEqual(bg, grown[24 * 30 + 29], "expanded area filled with sampled premul bg");
+            });
+
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "\nSummary: {0} passed, {1} failed.", _passed, _failed));
             return _failed == 0 ? 0 : 1;
         }
