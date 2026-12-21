@@ -85,10 +85,12 @@ general:
     - "shell-exec %USERPROFILE%/.glzr/focus-trail/glazewm-focus-trail.exe"
     - "shell-exec %USERPROFILE%/.glzr/auto-tiling/glazewm-auto-tiling.exe"
     - "shell-exec %USERPROFILE%/.glzr/smart-focus/glazewm-smart-focus.exe"
+    - "shell-exec %USERPROFILE%/.glzr/window-animations/glazewm-window-animations.exe"
   shutdown_commands:
     - "shell-exec --hide-window taskkill /IM glazewm-focus-trail.exe /F"
     - "shell-exec --hide-window taskkill /IM glazewm-auto-tiling.exe /F"
     - "shell-exec --hide-window taskkill /IM glazewm-smart-focus.exe /F"
+    - "shell-exec --hide-window %USERPROFILE%/.glzr/window-animations/glazewm-window-animations.exe --stop"
 
 workspaces:
   # Optional dedicated workspace for glazewm-scratchpad (default: "S")
@@ -102,6 +104,8 @@ window_rules:
       - window_process: { equals: "glazewm-focus-trail" }
       - window_process: { equals: "glazewm-smart-focus" }
       - window_process: { equals: "glazewm-smart-focus-send" }
+      - window_process: { equals: "glazewm-window-animations" }
+      - window_process: { equals: "glazewm-window-animations-send" }
       - window_process: { equals: "glazewm-power-menu" }
 
 keybindings:
@@ -114,6 +118,16 @@ keybindings:
     bindings: ["alt+k", "alt+up"]
   - commands: ["shell-exec --hide-window %USERPROFILE%/.glzr/smart-focus/glazewm-smart-focus-send.exe down"]
     bindings: ["alt+j", "alt+down"]
+
+  # Animated window move/swap (Hyprland-style Cubic Bézier)
+  - commands: ["shell-exec --hide-window %USERPROFILE%/.glzr/window-animations/glazewm-window-animations-send.exe left"]
+    bindings: ["alt+shift+h", "alt+shift+left"]
+  - commands: ["shell-exec --hide-window %USERPROFILE%/.glzr/window-animations/glazewm-window-animations-send.exe right"]
+    bindings: ["alt+shift+l", "alt+shift+right"]
+  - commands: ["shell-exec --hide-window %USERPROFILE%/.glzr/window-animations/glazewm-window-animations-send.exe up"]
+    bindings: ["alt+shift+k", "alt+shift+up"]
+  - commands: ["shell-exec --hide-window %USERPROFILE%/.glzr/window-animations/glazewm-window-animations-send.exe down"]
+    bindings: ["alt+shift+j", "alt+shift+down"]
 
   # Scratchpad (customize --spawn to your preferred terminal, e.g. wt, alacritty, wezterm-gui)
   - commands: ["shell-exec --hide-window %USERPROFILE%/.glzr/scratchpad/glazewm-scratchpad.exe toggle --spawn wt"]
@@ -177,6 +191,16 @@ glazewm-scratchpad.exe <toggle|stash> [options]
 | `--no-spawn` | — | Disable auto-spawn when empty |
 | `--uri <ws>` | `ws://127.0.0.1:6123` | GlazeWM WebSocket IPC URI |
 | `--state <path>` | `<exeDir>\scratchpad-state.json` | Custom MRU state file path |
+
+### `window-animations`
+```powershell
+glazewm-window-animations.exe [--daemon] [--config path/to/config.json] [--uri ws://127.0.0.1:6123]
+glazewm-window-animations-send.exe <left|right|up|down>
+glazewm-window-animations.exe --demo       # preview Cubic Bézier swap & resize cards
+glazewm-window-animations.exe --stop       # graceful shutdown (restores any hidden windows)
+glazewm-window-animations.exe --restore    # manual crash-recovery journal restore
+```
+- Customize duration, Cubic Bézier curve (`[0.05, 0.9, 0.1, 1.05]`), `resizeMode` (`"crop"` 1:1 or `"stretch"`), `processOpacity` (auto-detects Windows 11 Acrylic/Mica backdrops), and `border` styling (syncs with `tacky-borders`) via [`window-animations/config.json`](./window-animations/config.json).
 
 ### `power-menu`
 ```powershell
