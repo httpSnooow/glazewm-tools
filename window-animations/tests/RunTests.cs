@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using GlazeWindowAnimations;
 
 namespace GlazeWindowAnimations.Tests
@@ -307,8 +308,172 @@ namespace GlazeWindowAnimations.Tests
                 AssertEqual(new IntPtr(102), scope.Candidates[0].Handle, "only code included");
             });
 
+            Run("WindowHider_NormalWindow_AddsLayeredSetsAlphaZeroAndStripsOnRestore", delegate
+            {
+                FakeStyleBackend backend = new FakeStyleBackend();
+                IntPtr h = new IntPtr(1001);
+                backend.Register(h, 0x00000100L, false, 0, 255, 0);
+                string journal = Path.Combine(Path.GetTempPath(), "test-wa-journal-1.txt");
+                try
+                {
+                    using (WindowHider hider = new WindowHider(backend, journal))
+                    {
+                        AssertTrue(hider.TryHide(h), "TryHide succeeds");
+                        AssertEqual(1, hider.HiddenCount, "HiddenCount 1");
+                        AssertTrue((backend.GetExStyle(h) & 0x00080000L) != 0, "WS_EX_LAYERED added");
+                        AssertEqual((byte)0, backend.Alphas[h], "alpha set to 0");
+                        AssertTrue(File.Exists(journal), "journal written");
+
+                        hider.RestoreAll();
+                        AssertEqual(0, hider.HiddenCount, "HiddenCount 0");
+                        AssertEqual(0x00000100L, backend.GetExStyle(h), "WS_EX_LAYERED stripped back to orig");
+                        AssertEqual((byte)255, backend.Alphas[h], "alpha restored to 255 before strip");
+                        AssertTrue(!File.Exists(journal), "journal deleted");
+                    }
+                }
+                finally { if (File.Exists(journal)) File.Delete(journal); }
+            });
+
+            Run("WindowHider_ExistingLwaWindow_PreservesLayeredAndOriginalAlpha", delegate
+            {
+                FakeStyleBackend backend = new FakeStyleBackend();
+                IntPtr h = new IntPtr(1002);
+                backend.Register(h, 0x00080100L, true, 0, 200, 0x02);
+                string journal = Path.Combine(Path.GetTempPath(), "test-wa-journal-2.txt");
+                try
+                {
+                    using (WindowHider hider = new WindowHider(backend, journal))
+                    {
+                        AssertTrue(hider.TryHide(h), "TryHide succeeds");
+                        AssertEqual((byte)0, backend.Alphas[h], "alpha hidden to 0");
+                        hider.Restore(h);
+                        AssertEqual(0x00080100L, backend.GetExStyle(h), "WS_EX_LAYERED preserved");
+                        AssertEqual((byte)200, backend.Alphas[h], "original alpha 200 restored");
+                    }
+                }
+                finally { if (File.Exists(journal)) File.Delete(journal); }
+            });
+
+            Run("WindowHider_UpdateLayeredWindow_IsSkippedWithoutMutation", delegate
+            {
+                FakeStyleBackend backend = new FakeStyleBackend();
+                IntPtr h = new IntPtr(1003);
+                // WS_EX_LAYERED set, but TryGetLayeredAttributes returns false (UpdateLayeredWindow)
+                backend.Register(h, 0x00080000L, false, 0, 255, 0);
+                string journal = Path.Combine(Path.GetTempPath(), "test-wa-journal-3.txt");
+                try
+                {
+                    using (WindowHider hider = new WindowHider(backend, journal))
+                    {
+                        AssertTrue(!hider.TryHide(h), "UpdateLayeredWindow skipped");
+                        AssertEqual(0, hider.HiddenCount, "not tracked");
+                        AssertEqual(0, backend.SetExStyleCalls, "no SetExStyle call");
+                        AssertEqual(0, backend.SetLwaCalls, "no SetLwa call");
+                    }
+                }
+                finally { if (File.Exists(journal)) File.Delete(journal); }
+            });
+
+            Run("WindowHider_UipiFailure_RollsBackAndDoesNotTrack", delegate
+            {
+                FakeStyleBackend backend = new FakeStyleBackend();
+                IntPtr h = new IntPtr(1004);
+                backend.Register(h, 0x00000100L, false, 0, 255, 0);
+                backend.FailSetLwaHandles.Add(h);
+                string journal = Path.Combine(Path.GetTempPath(), "test-wa-journal-4.txt");
+                try
+                {
+                    using (WindowHider hider = new WindowHider(backend, journal))
+                    {
+                        AssertTrue(!hider.TryHide(h), "UIPI failure returns false");
+                        AssertEqual(0, hider.HiddenCount, "not tracked");
+                        AssertEqual(0x00000100L, backend.GetExStyle(h), "ExStyle rolled back");
+                    }
+                }
+                finally { if (File.Exists(journal)) File.Delete(journal); }
+            });
+
+            Run("WindowHider_JournalRecovery_RestoresValidAndSkipsCorruptLines", delegate
+            {
+                FakeStyleBackend backend = new FakeStyleBackend();
+                IntPtr hAlive = new IntPtr(2001);
+                backend.Register(hAlive, 0x00080100L, true, 0, 0, 0x02);
+                string journal = Path.Combine(Path.GetTempPath(), "test-wa-journal-5.txt");
+                File.WriteAllText(journal,
+                    "2001|0|256|0|0|255|0\r\n" +
+                    "CORRUPT_TRUNCATED_LINE\r\n" +
+                    "999999|0|256|0|0|255|0\r\n");
+                try
+                {
+                    using (WindowHider hider = new WindowHider(backend, journal))
+                    {
+                        int restored = hider.RecoverFromJournal();
+                        AssertEqual(1, restored, "restored 1 live window");
+                        AssertEqual(256L, backend.GetExStyle(hAlive), "ExStyle restored from journal");
+                        AssertEqual((byte)255, backend.Alphas[hAlive], "alpha restored from journal");
+                        AssertTrue(!File.Exists(journal), "journal deleted after recovery");
+                    }
+                }
+                finally { if (File.Exists(journal)) File.Delete(journal); }
+            });
+
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "\nSummary: {0} passed, {1} failed.", _passed, _failed));
             return _failed == 0 ? 0 : 1;
+        }
+    }
+
+    internal sealed class FakeStyleBackend : IWindowStyleBackend
+    {
+        public Dictionary<IntPtr, long> ExStyles = new Dictionary<IntPtr, long>();
+        public Dictionary<IntPtr, bool> HasLwa = new Dictionary<IntPtr, bool>();
+        public Dictionary<IntPtr, uint> ColorKeys = new Dictionary<IntPtr, uint>();
+        public Dictionary<IntPtr, byte> Alphas = new Dictionary<IntPtr, byte>();
+        public Dictionary<IntPtr, uint> LwaFlags = new Dictionary<IntPtr, uint>();
+        public HashSet<IntPtr> CloakedHandles = new HashSet<IntPtr>();
+        public HashSet<IntPtr> FailSetLwaHandles = new HashSet<IntPtr>();
+        public int SetExStyleCalls;
+        public int SetLwaCalls;
+
+        public void Register(IntPtr hwnd, long exStyle, bool hasLwa, uint colorKey, byte alpha, uint lwaFlags)
+        {
+            ExStyles[hwnd] = exStyle;
+            HasLwa[hwnd] = hasLwa;
+            ColorKeys[hwnd] = colorKey;
+            Alphas[hwnd] = alpha;
+            LwaFlags[hwnd] = lwaFlags;
+        }
+
+        public bool IsWindow(IntPtr hwnd) { return ExStyles.ContainsKey(hwnd); }
+        public bool IsWindowCloaked(IntPtr hwnd) { return CloakedHandles.Contains(hwnd); }
+        public long GetExStyle(IntPtr hwnd) { return ExStyles.ContainsKey(hwnd) ? ExStyles[hwnd] : 0; }
+
+        public bool SetExStyle(IntPtr hwnd, long exStyle)
+        {
+            SetExStyleCalls++;
+            if (!ExStyles.ContainsKey(hwnd)) return false;
+            ExStyles[hwnd] = exStyle;
+            return true;
+        }
+
+        public bool TryGetLayeredAttributes(IntPtr hwnd, out uint colorKey, out byte alpha, out uint flags)
+        {
+            colorKey = 0; alpha = 255; flags = 0;
+            if (!HasLwa.ContainsKey(hwnd) || !HasLwa[hwnd]) return false;
+            colorKey = ColorKeys[hwnd];
+            alpha = Alphas[hwnd];
+            flags = LwaFlags[hwnd];
+            return true;
+        }
+
+        public bool TrySetLayeredAttributes(IntPtr hwnd, uint colorKey, byte alpha, uint flags)
+        {
+            SetLwaCalls++;
+            if (!ExStyles.ContainsKey(hwnd) || FailSetLwaHandles.Contains(hwnd)) return false;
+            HasLwa[hwnd] = true;
+            ColorKeys[hwnd] = colorKey;
+            Alphas[hwnd] = alpha;
+            LwaFlags[hwnd] = flags;
+            return true;
         }
     }
 }
