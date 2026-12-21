@@ -6,6 +6,7 @@ param(
         "focus-trail",
         "smart-focus",
         "scratchpad",
+        "window-animations",
         "power-menu",
         "wezterm-launcher"
     ),
@@ -20,6 +21,7 @@ $AllTools = @(
     "focus-trail",
     "smart-focus",
     "scratchpad",
+    "window-animations",
     "power-menu",
     "wezterm-launcher"
 )
@@ -41,7 +43,7 @@ foreach ($tool in $Tools) {
         & $script -Test
     } else {
         Write-Host "`n==> Building $tool" -ForegroundColor Cyan
-        if ($tool -eq "smart-focus" -and $RequireNativeSender) {
+        if (($tool -eq "smart-focus" -or $tool -eq "window-animations") -and $RequireNativeSender) {
             & $script -RequireNativeSender
         } else {
             & $script

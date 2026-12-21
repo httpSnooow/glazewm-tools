@@ -32,6 +32,7 @@ Every tool compiles directly into a tiny native `.exe` using the `.NET Framework
 | **[focus-trail](./focus-trail)** | `glazewm-focus-trail.exe` | DWM VSync-paced animated focus smear/trail overlay (inspired by Neovide / smear-cursor) on window and workspace jumps. Supports `action` mode (UI Automation / Win32 caret / optional WezTerm cursor cell) and `cursor` mode, plus `--demo`. |
 | **[smart-focus](./smart-focus)** | `glazewm-smart-focus.exe`<br>`glazewm-smart-focus-send.exe` | Resident IPC daemon + `<5ms` pure-Win32 C trigger (`send.c`) for directional focus (`left`/`right`/`up`/`down`). Delegates normal tiling jumps to GlazeWM and smoothly escapes minimized windows, floating scratchpads, and empty monitors. |
 | **[scratchpad](./scratchpad)** | `glazewm-scratchpad.exe` | Hyprland-style `specialworkspace` scratchpad (`toggle` / `stash`) with MRU stack, atomic state persistence, floating centered summon, multi-monitor awareness, and optional auto-spawn when empty. |
+| **[window-animations](./window-animations)** | `glazewm-window-animations.exe`<br>`glazewm-window-animations-send.exe` | Hyprland-style `windowsMove` Cubic Bézier swap/move animations for stock GlazeWM v3. Uses virtual-screen `BitBlt` capture (~2–4 ms), non-topmost pooled sprites with Win11 rounded corners, atomic `DeferWindowPos` + `DwmFlush()` VSync, mid-flight re-targeting, external-event abort, and crash-safe visibility recovery. |
 
 ### Companions & Extras
 
