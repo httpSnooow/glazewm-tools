@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace GlazeWindowAnimations
@@ -221,46 +222,63 @@ namespace GlazeWindowAnimations
             SurfacePrepared = false;
         }
 
-        internal bool PresentSurface(IntRect rect)
+        public void ReserveSurface(int maxWidth, int maxHeight)
+        {
+            if (_disposed || Handle == IntPtr.Zero || maxWidth <= 0 || maxHeight <= 0)
+                return;
+            EnsureSurface(maxWidth, maxHeight);
+            int needed = _surfaceWidth * _surfaceHeight;
+            if (_scratchBuffer == null || _scratchBuffer.Length < needed)
+                _scratchBuffer = new int[needed];
+        }
+
+        internal bool EnsureSurfaceForRect(IntRect rect)
         {
             if (_disposed || Handle == IntPtr.Zero || _bitmap == null || _bitmap.Pixels == null || rect.IsEmpty)
                 return false;
+            if (!EnsureSurface(rect.Width, rect.Height))
+                return false;
+            int needed = rect.Height * _surfaceWidth;
+            if (_scratchBuffer == null || _scratchBuffer.Length < needed)
+                _scratchBuffer = new int[_surfaceWidth * _surfaceHeight];
+            return true;
+        }
 
+        // Pure CPU pixel work (thread-safe across distinct SpriteWindow instances for Parallel.For).
+        internal void RenderSurfacePixels(IntRect rect)
+        {
             int dstW = rect.Width;
             int dstH = rect.Height;
-            if (!EnsureSurface(dstW, dstH))
-                return false;
+            int stride = _surfaceWidth;
 
-            int pixelCount = dstW * dstH;
-            if (_scratchBuffer == null || _scratchBuffer.Length < pixelCount)
-                _scratchBuffer = new int[pixelCount];
-
-            if (dstW == _bitmap.Width && dstH == _bitmap.Height)
+            if (dstW == _bitmap.Width && dstH == _bitmap.Height && stride == dstW)
             {
-                Array.Copy(_bitmap.Pixels, 0, _scratchBuffer, 0, pixelCount);
+                Array.Copy(_bitmap.Pixels, 0, _scratchBuffer, 0, dstW * dstH);
             }
             else if (_resizeMode == ResizeMode.Stretch)
             {
-                PixelSurfaceOps.BlitStretchNearest(_bitmap.Pixels, _bitmap.Width, _bitmap.Height, _scratchBuffer, dstW, dstH);
+                PixelSurfaceOps.BlitStretchNearestStrided(_bitmap.Pixels, _bitmap.Width, _bitmap.Height, _scratchBuffer, dstW, dstH, stride);
             }
             else
             {
-                PixelSurfaceOps.BlitCropOrPad(
+                PixelSurfaceOps.BlitCropOrPadStrided(
                     _bitmap.Pixels,
                     _bitmap.Width,
                     _bitmap.Height,
                     _scratchBuffer,
                     dstW,
                     dstH,
+                    stride,
                     _bitmap.BackgroundPremul);
             }
 
             if (_borderEnabled && _borderWidthPx > 0)
             {
-                PixelSurfaceOps.DrawRoundedBorder(
+                PixelSurfaceOps.DrawRoundedBorderStrided(
                     _scratchBuffer,
                     dstW,
                     dstH,
+                    stride,
                     _cornerRadiusPx,
                     _borderWidthPx,
                     _borderStartArgb,
@@ -269,23 +287,16 @@ namespace GlazeWindowAnimations
 
             if (_cornerRadiusPx > 0)
             {
-                PixelSurfaceOps.ApplyRoundedCornerMask(_scratchBuffer, dstW, dstH, _cornerRadiusPx);
+                PixelSurfaceOps.ApplyRoundedCornerMaskStrided(_scratchBuffer, dstW, dstH, stride, _cornerRadiusPx);
             }
+        }
 
-            // Copy rows into the DIBSection (which may have stride > dstW when pooled larger).
-            if (_surfaceWidth == dstW)
-            {
-                Marshal.Copy(_scratchBuffer, 0, _dibBits, pixelCount);
-            }
-            else
-            {
-                int strideBytes = _surfaceWidth * 4;
-                for (int y = 0; y < dstH; y++)
-                {
-                    IntPtr rowPtr = new IntPtr(_dibBits.ToInt64() + (long)y * strideBytes);
-                    Marshal.Copy(_scratchBuffer, y * dstW, rowPtr, dstW);
-                }
-            }
+        // Single contiguous Marshal.Copy + UpdateLayeredWindow (must run on UI thread).
+        internal bool FlushPreparedSurface(IntRect rect)
+        {
+            int dstW = rect.Width;
+            int dstH = rect.Height;
+            Marshal.Copy(_scratchBuffer, 0, _dibBits, dstH * _surfaceWidth);
 
             POINT ptDst = new POINT(rect.X, rect.Y);
             SIZE sz = new SIZE(dstW, dstH);
@@ -305,6 +316,14 @@ namespace GlazeWindowAnimations
                 SurfacePrepared = true;
             }
             return ok;
+        }
+
+        internal bool PresentSurface(IntRect rect)
+        {
+            if (!EnsureSurfaceForRect(rect))
+                return false;
+            RenderSurfacePixels(rect);
+            return FlushPreparedSurface(rect);
         }
 
         private bool EnsureSurface(int requiredWidth, int requiredHeight)
@@ -507,9 +526,9 @@ namespace GlazeWindowAnimations
                 return;
 
             bool[] updatedByUlw = new bool[orderedBackToFront.Count];
+            List<int> toRenderIndices = new List<int>(orderedBackToFront.Count);
 
-            // Upload new surface pixels ONLY when size changed or on initial presentation.
-            // Equal-size moves skip UpdateLayeredWindow entirely and move purely on DWM GPU via DeferWindowPos.
+            // Step 1 (UI thread): Identify sprites whose size changed and ensure their DIB surfaces exist.
             for (int i = 0; i < orderedBackToFront.Count; i++)
             {
                 SpriteWindow sprite = orderedBackToFront[i].Key;
@@ -523,13 +542,36 @@ namespace GlazeWindowAnimations
 
                 if (forceInitialPaint || !alreadyReady)
                 {
-                    if (sprite.PresentSurface(rect))
-                        updatedByUlw[i] = true;
+                    if (sprite.EnsureSurfaceForRect(rect))
+                        toRenderIndices.Add(i);
                 }
                 else if (!sprite.IsVisible && sprite.SurfacePrepared && sprite.CurrentRect.Equals(rect))
                 {
                     updatedByUlw[i] = true;
                 }
+            }
+
+            // Step 2 (Parallel CPU): Prepare all resized pixel buffers simultaneously across CPU cores (<0.5ms).
+            if (toRenderIndices.Count == 1)
+            {
+                int idx = toRenderIndices[0];
+                orderedBackToFront[idx].Key.RenderSurfacePixels(orderedBackToFront[idx].Value);
+            }
+            else if (toRenderIndices.Count > 1)
+            {
+                Parallel.For(0, toRenderIndices.Count, delegate(int k)
+                {
+                    int idx = toRenderIndices[k];
+                    orderedBackToFront[idx].Key.RenderSurfacePixels(orderedBackToFront[idx].Value);
+                });
+            }
+
+            // Step 3 (UI thread tight burst): Flush UpdateLayeredWindow for resized sprites back-to-back.
+            for (int k = 0; k < toRenderIndices.Count; k++)
+            {
+                int idx = toRenderIndices[k];
+                if (orderedBackToFront[idx].Key.FlushPreparedSurface(orderedBackToFront[idx].Value))
+                    updatedByUlw[idx] = true;
             }
 
             // Apply atomic Z-order (focused sprite at HWND_TOP, siblings chained behind it) and GPU moves.

@@ -278,9 +278,15 @@ namespace GlazeWindowAnimations
             for (int i = 0; i < plan.Animations.Count; i++)
             {
                 ActiveWindowAnimation anim = plan.Animations[i];
-                if (_activeSprites.ContainsKey(anim.Handle))
+                SpriteWindow sprite;
+                if (_activeSprites.TryGetValue(anim.Handle, out sprite))
                 {
                     _activeAnims[anim.Handle] = anim;
+                    // Pre-allocate DIB surface to max(start, target) + overshoot headroom ONCE so growing sprites
+                    // never destroy/recreate CreateDIBSection mid-animation.
+                    int maxW = Math.Max(anim.StartRect.Width, anim.TargetRect.Width) + 96;
+                    int maxH = Math.Max(anim.StartRect.Height, anim.TargetRect.Height) + 96;
+                    sprite.ReserveSurface(maxW, maxH);
                 }
                 else
                 {
@@ -302,6 +308,9 @@ namespace GlazeWindowAnimations
 
             while (!_abortRequested && _activeAnims.Count > 0)
             {
+                // Align every frame cleanly right after VSync (also avoids wasting Frame 1 motionless at StartRect).
+                WaitNextFrame(clock, _config.UseVsync, fallbackIntervalMs);
+
                 PumpMessages();
                 if (_abortRequested)
                     return;
@@ -314,6 +323,7 @@ namespace GlazeWindowAnimations
 
                     deadlineMs = clock.ElapsedMilliseconds + _config.DurationMs + 500;
                     SetWatcherArmed(true);
+                    continue;
                 }
 
                 long nowMs = clock.ElapsedMilliseconds;
@@ -345,8 +355,6 @@ namespace GlazeWindowAnimations
 
                 if (allDone)
                     break;
-
-                WaitNextFrame(clock, _config.UseVsync, fallbackIntervalMs);
             }
 
             if (_abortRequested)

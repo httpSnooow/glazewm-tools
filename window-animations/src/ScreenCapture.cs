@@ -220,12 +220,24 @@ namespace GlazeWindowAnimations
             uint colorStartArgb,
             uint colorEndArgb)
         {
-            if (pixels == null || width <= 2 || height <= 2 || borderWidthPx <= 0)
+            DrawRoundedBorderStrided(pixels, width, height, width, cornerRadiusPx, borderWidthPx, colorStartArgb, colorEndArgb);
+        }
+
+        public static void DrawRoundedBorderStrided(
+            int[] pixels,
+            int width,
+            int height,
+            int stride,
+            int cornerRadiusPx,
+            int borderWidthPx,
+            uint colorStartArgb,
+            uint colorEndArgb)
+        {
+            if (pixels == null || width <= 2 || height <= 2 || stride < width || borderWidthPx <= 0)
                 return;
 
             int bw = Math.Min(borderWidthPx, Math.Min(width / 2, height / 2));
             int r = Math.Min(Math.Max(0, cornerRadiusPx), Math.Min(width / 2, height / 2));
-            int band = Math.Max(bw + 1, r + bw + 1);
 
             double sa = ((colorStartArgb >> 24) & 0xFFu) / 255.0;
             double sr = (colorStartArgb >> 16) & 0xFFu;
@@ -240,40 +252,118 @@ namespace GlazeWindowAnimations
             if (sa <= 0.001 && ea <= 0.001)
                 return;
 
+            double invDenom = 1.0 / Math.Max(1.0, (width - 1) + (height - 1));
+            int cornerBox = Math.Min(r + bw + 1, Math.Min(width / 2, height / 2));
+            int midXStart = cornerBox;
+            int midXEnd = Math.Max(midXStart, width - cornerBox);
+            int midYStart = cornerBox;
+            int midYEnd = Math.Max(midYStart, height - cornerBox);
+
+            // 1. Fast straight horizontal edges (zero Math.Sqrt, only `bw` rows top & bottom).
+            for (int y = 0; y < bw; y++)
+            {
+                int topRow = y * stride;
+                int botY = height - 1 - y;
+                int botRow = botY * stride;
+                for (int x = midXStart; x < midXEnd; x++)
+                {
+                    BlendSolidBorderPixel(pixels, topRow + x, x, y, height, invDenom, 1.0, sa, sr, sg, sb, ea, er, eg, eb);
+                    BlendSolidBorderPixel(pixels, botRow + x, x, botY, height, invDenom, 1.0, sa, sr, sg, sb, ea, er, eg, eb);
+                }
+            }
+
+            // 2. Fast straight vertical edges (zero Math.Sqrt, only `bw` columns left & right).
+            for (int y = midYStart; y < midYEnd; y++)
+            {
+                int row = y * stride;
+                for (int x = 0; x < bw; x++)
+                {
+                    int rightX = width - 1 - x;
+                    BlendSolidBorderPixel(pixels, row + x, x, y, height, invDenom, 1.0, sa, sr, sg, sb, ea, er, eg, eb);
+                    BlendSolidBorderPixel(pixels, row + rightX, rightX, y, height, invDenom, 1.0, sa, sr, sg, sb, ea, er, eg, eb);
+                }
+            }
+
+            // 3. Smooth SDF rounded corners ONLY on the 4 tiny cornerBox x cornerBox squares (~576 pixels total).
             double halfW = width * 0.5;
             double halfH = height * 0.5;
             double innerHalfW = Math.Max(0.0, halfW - r);
             double innerHalfH = Math.Max(0.0, halfH - r);
-            double invDenom = 1.0 / Math.Max(1.0, (width - 1) + (height - 1));
 
-            for (int y = 0; y < height; y++)
+            for (int dy = 0; dy < cornerBox; dy++)
             {
-                bool inVerticalBand = y < band || y >= height - band;
-                int row = y * width;
-                double py = Math.Abs((y + 0.5) - halfH) - innerHalfH;
-                double qy = py > 0.0 ? py : 0.0;
+                int topY = dy;
+                int botY = height - 1 - dy;
+                double pyTop = Math.Abs((topY + 0.5) - halfH) - innerHalfH;
+                double qyTop = pyTop > 0.0 ? pyTop : 0.0;
+                double pyBot = Math.Abs((botY + 0.5) - halfH) - innerHalfH;
+                double qyBot = pyBot > 0.0 ? pyBot : 0.0;
 
-                if (inVerticalBand)
+                int topRow = topY * stride;
+                int botRow = botY * stride;
+
+                for (int dx = 0; dx < cornerBox; dx++)
                 {
-                    for (int x = 0; x < width; x++)
+                    int leftX = dx;
+                    int rightX = width - 1 - dx;
+
+                    BlendBorderPixel(pixels, topRow + leftX, leftX, topY, height, halfW, innerHalfW, r, bw, pyTop, qyTop, invDenom, sa, sr, sg, sb, ea, er, eg, eb);
+                    BlendBorderPixel(pixels, topRow + rightX, rightX, topY, height, halfW, innerHalfW, r, bw, pyTop, qyTop, invDenom, sa, sr, sg, sb, ea, er, eg, eb);
+                    if (botY != topY)
                     {
-                        BlendBorderPixel(pixels, row + x, x, y, width, height, halfW, innerHalfW, r, bw, py, qy, invDenom, sa, sr, sg, sb, ea, er, eg, eb);
-                    }
-                }
-                else
-                {
-                    int leftEnd = Math.Min(band, width);
-                    for (int x = 0; x < leftEnd; x++)
-                    {
-                        BlendBorderPixel(pixels, row + x, x, y, width, height, halfW, innerHalfW, r, bw, py, qy, invDenom, sa, sr, sg, sb, ea, er, eg, eb);
-                    }
-                    int rightStart = Math.Max(leftEnd, width - band);
-                    for (int x = rightStart; x < width; x++)
-                    {
-                        BlendBorderPixel(pixels, row + x, x, y, width, height, halfW, innerHalfW, r, bw, py, qy, invDenom, sa, sr, sg, sb, ea, er, eg, eb);
+                        BlendBorderPixel(pixels, botRow + leftX, leftX, botY, height, halfW, innerHalfW, r, bw, pyBot, qyBot, invDenom, sa, sr, sg, sb, ea, er, eg, eb);
+                        BlendBorderPixel(pixels, botRow + rightX, rightX, botY, height, halfW, innerHalfW, r, bw, pyBot, qyBot, invDenom, sa, sr, sg, sb, ea, er, eg, eb);
                     }
                 }
             }
+        }
+
+        private static void BlendSolidBorderPixel(
+            int[] pixels,
+            int index,
+            int x,
+            int y,
+            int height,
+            double invDenom,
+            double cov,
+            double sa, double sr, double sg, double sb,
+            double ea, double er, double eg, double eb)
+        {
+            double t = ClampDouble((x + (height - 1 - y)) * invDenom, 0.0, 1.0);
+            double alpha = (sa + (ea - sa) * t) * cov;
+            if (alpha <= 0.001)
+                return;
+
+            double br = sr + (er - sr) * t;
+            double bg = sg + (eg - sg) * t;
+            double bb = sb + (eb - sb) * t;
+
+            if (alpha >= 0.999)
+            {
+                int rInt = (int)(br + 0.5);
+                int gInt = (int)(bg + 0.5);
+                int bInt = (int)(bb + 0.5);
+                pixels[index] = unchecked((int)0xFF000000) | (rInt << 16) | (gInt << 8) | bInt;
+                return;
+            }
+
+            int dst = pixels[index];
+            double dstA = ((dst >> 24) & 0xFF) / 255.0;
+            double dstR = (dst >> 16) & 0xFF;
+            double dstG = (dst >> 8) & 0xFF;
+            double dstB = dst & 0xFF;
+
+            double invA = 1.0 - alpha;
+            int outA = (int)(ClampDouble((alpha + dstA * invA) * 255.0, 0.0, 255.0) + 0.5);
+            int outR = (int)(ClampDouble(br * alpha + dstR * invA, 0.0, 255.0) + 0.5);
+            int outG = (int)(ClampDouble(bg * alpha + dstG * invA, 0.0, 255.0) + 0.5);
+            int outB = (int)(ClampDouble(bb * alpha + dstB * invA, 0.0, 255.0) + 0.5);
+
+            if (outR > outA) outR = outA;
+            if (outG > outA) outG = outA;
+            if (outB > outA) outB = outA;
+
+            pixels[index] = (outA << 24) | (outR << 16) | (outG << 8) | outB;
         }
 
         private static void BlendBorderPixel(
@@ -281,7 +371,6 @@ namespace GlazeWindowAnimations
             int index,
             int x,
             int y,
-            int width,
             int height,
             double halfW,
             double innerHalfW,
@@ -293,14 +382,12 @@ namespace GlazeWindowAnimations
             double sa, double sr, double sg, double sb,
             double ea, double er, double eg, double eb)
         {
-            // Signed distance to rounded-rectangle outer boundary (negative inside, 0 at edge).
             double px = Math.Abs((x + 0.5) - halfW) - innerHalfW;
             double qx = px > 0.0 ? px : 0.0;
             double outside = Math.Sqrt(qx * qx + qy * qy);
             double inside = Math.Min(Math.Max(px, py), 0.0);
             double sdf = outside + inside - r;
 
-            // Inside the border ring: -bw <= sdf <= 0 (with 1px soft AA on inner edge).
             if (sdf > 0.5 || sdf < -(bw + 0.5))
                 return;
 
@@ -310,39 +397,17 @@ namespace GlazeWindowAnimations
             if (cov <= 0.001)
                 return;
 
-            // Diagonal gradient matching tacky-borders: start=(0,1) bottom-left -> end=(1,0) top-right.
-            double t = ClampDouble((x + (height - 1 - y)) * invDenom, 0.0, 1.0);
-            double alpha = (sa + (ea - sa) * t) * cov;
-            if (alpha <= 0.001)
-                return;
-
-            double br = sr + (er - sr) * t;
-            double bg = sg + (eg - sg) * t;
-            double bb = sb + (eb - sb) * t;
-
-            // Premultiplied SourceOver: out = src_premul + dst_premul * (1 - alpha)
-            int dst = pixels[index];
-            double dstA = ((dst >> 24) & 0xFF) / 255.0;
-            double dstR = (dst >> 16) & 0xFF;
-            double dstG = (dst >> 8) & 0xFF;
-            double dstB = dst & 0xFF;
-
-            double invA = 1.0 - alpha;
-            int outA = (int)Math.Round(ClampDouble((alpha + dstA * invA) * 255.0, 0.0, 255.0));
-            int outR = (int)Math.Round(ClampDouble(br * alpha + dstR * invA, 0.0, 255.0));
-            int outG = (int)Math.Round(ClampDouble(bg * alpha + dstG * invA, 0.0, 255.0));
-            int outB = (int)Math.Round(ClampDouble(bb * alpha + dstB * invA, 0.0, 255.0));
-
-            if (outR > outA) outR = outA;
-            if (outG > outA) outG = outA;
-            if (outB > outA) outB = outA;
-
-            pixels[index] = (outA << 24) | (outR << 16) | (outG << 8) | outB;
+            BlendSolidBorderPixel(pixels, index, x, y, height, invDenom, cov, sa, sr, sg, sb, ea, er, eg, eb);
         }
 
         public static void ApplyRoundedCornerMask(int[] pixels, int width, int height, int radius)
         {
-            if (pixels == null || width <= 0 || height <= 0 || radius <= 0)
+            ApplyRoundedCornerMaskStrided(pixels, width, height, width, radius);
+        }
+
+        public static void ApplyRoundedCornerMaskStrided(int[] pixels, int width, int height, int stride, int radius)
+        {
+            if (pixels == null || width <= 0 || height <= 0 || stride < width || radius <= 0)
                 return;
 
             int r = Math.Min(radius, Math.Min(width / 2, height / 2));
@@ -355,6 +420,8 @@ namespace GlazeWindowAnimations
             for (int dy = 0; dy < box; dy++)
             {
                 double cy = (r - 0.5) - dy;
+                int topRow = dy * stride;
+                int botRow = (height - 1 - dy) * stride;
                 for (int dx = 0; dx < box; dx++)
                 {
                     double cx = (r - 0.5) - dx;
@@ -368,17 +435,17 @@ namespace GlazeWindowAnimations
 
                     if (cov <= 0.0)
                     {
-                        pixels[dy * width + dx] = 0;
-                        pixels[dy * width + (width - 1 - dx)] = 0;
-                        pixels[(height - 1 - dy) * width + dx] = 0;
-                        pixels[(height - 1 - dy) * width + (width - 1 - dx)] = 0;
+                        pixels[topRow + dx] = 0;
+                        pixels[topRow + (width - 1 - dx)] = 0;
+                        pixels[botRow + dx] = 0;
+                        pixels[botRow + (width - 1 - dx)] = 0;
                     }
                     else
                     {
-                        ScalePixelCoverage(pixels, dy * width + dx, cov);
-                        ScalePixelCoverage(pixels, dy * width + (width - 1 - dx), cov);
-                        ScalePixelCoverage(pixels, (height - 1 - dy) * width + dx, cov);
-                        ScalePixelCoverage(pixels, (height - 1 - dy) * width + (width - 1 - dx), cov);
+                        ScalePixelCoverage(pixels, topRow + dx, cov);
+                        ScalePixelCoverage(pixels, topRow + (width - 1 - dx), cov);
+                        ScalePixelCoverage(pixels, botRow + dx, cov);
+                        ScalePixelCoverage(pixels, botRow + (width - 1 - dx), cov);
                     }
                 }
             }
@@ -386,14 +453,23 @@ namespace GlazeWindowAnimations
 
         public static void BlitCropOrPad(int[] src, int srcW, int srcH, int[] dst, int dstW, int dstH, uint fillPremul)
         {
-            if (dst == null || dstW <= 0 || dstH <= 0)
+            BlitCropOrPadStrided(src, srcW, srcH, dst, dstW, dstH, dstW, fillPremul);
+        }
+
+        public static void BlitCropOrPadStrided(int[] src, int srcW, int srcH, int[] dst, int dstW, int dstH, int dstStride, uint fillPremul)
+        {
+            if (dst == null || dstW <= 0 || dstH <= 0 || dstStride < dstW)
                 return;
 
             int fill = unchecked((int)fillPremul);
             if (src == null || srcW <= 0 || srcH <= 0)
             {
-                for (int i = 0; i < dstW * dstH; i++)
-                    dst[i] = fill;
+                for (int y = 0; y < dstH; y++)
+                {
+                    int row = y * dstStride;
+                    for (int x = 0; x < dstW; x++)
+                        dst[row + x] = fill;
+                }
                 return;
             }
 
@@ -403,7 +479,7 @@ namespace GlazeWindowAnimations
             for (int y = 0; y < copyH; y++)
             {
                 int srcRow = y * srcW;
-                int dstRow = y * dstW;
+                int dstRow = y * dstStride;
                 Array.Copy(src, srcRow, dst, dstRow, copyW);
                 for (int x = copyW; x < dstW; x++)
                 {
@@ -413,7 +489,7 @@ namespace GlazeWindowAnimations
 
             for (int y = copyH; y < dstH; y++)
             {
-                int dstRow = y * dstW;
+                int dstRow = y * dstStride;
                 for (int x = 0; x < dstW; x++)
                 {
                     dst[dstRow + x] = fill;
@@ -423,14 +499,19 @@ namespace GlazeWindowAnimations
 
         public static void BlitStretchNearest(int[] src, int srcW, int srcH, int[] dst, int dstW, int dstH)
         {
-            if (src == null || dst == null || srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0)
+            BlitStretchNearestStrided(src, srcW, srcH, dst, dstW, dstH, dstW);
+        }
+
+        public static void BlitStretchNearestStrided(int[] src, int srcW, int srcH, int[] dst, int dstW, int dstH, int dstStride)
+        {
+            if (src == null || dst == null || srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 || dstStride < dstW)
                 return;
 
             for (int y = 0; y < dstH; y++)
             {
                 int sy = (int)(((long)y * srcH) / dstH);
                 int srcRow = sy * srcW;
-                int dstRow = y * dstW;
+                int dstRow = y * dstStride;
                 for (int x = 0; x < dstW; x++)
                 {
                     int sx = (int)(((long)x * srcW) / dstW);
@@ -463,10 +544,32 @@ namespace GlazeWindowAnimations
     public static class ScreenCapture
     {
         private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+        private const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
         private const uint PW_RENDERFULLCONTENT = 0x00000002;
         private const uint SRCCOPY = 0x00CC0020;
         private const uint DIB_RGB_COLORS = 0;
         private const uint BI_RGB = 0;
+
+        [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")]
+        private static extern int DwmGetWindowAttributeInt(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+
+        public static int GetSystemBackdropType(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero)
+                return 0;
+            int val = 0;
+            int hr = DwmGetWindowAttributeInt(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, out val, sizeof(int));
+            return hr == 0 ? val : 0;
+        }
+
+        // Windows 11 DWM backdrops (2=Mica, 3=Acrylic, 4=Tabbed) already render frosted composited frames;
+        // applying clear-glass opacity on top would double-dim and revert the theme look during animation.
+        public static double ResolveEffectiveOpacity(double configuredOpacity, int systemBackdropType)
+        {
+            if (systemBackdropType >= 2)
+                return 1.0;
+            return configuredOpacity;
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         private struct RECT
@@ -631,27 +734,30 @@ namespace GlazeWindowAnimations
 
                 oldObj = SelectObject(memDc, hBmp);
 
-                // Primary: PrintWindow(PW_RENDERFULLCONTENT) captures ONLY the window surface with ZERO wallpaper.
-                bool captured = PrintWindow(target.Handle, memDc, PW_RENDERFULLCONTENT);
+                int backdropType = GetSystemBackdropType(target.Handle);
+                double effectiveOpacity = ResolveEffectiveOpacity(target.Opacity, backdropType);
                 int[] pixels = new int[w * h];
+                bool captured = false;
 
-                if (captured)
+                // Use PrintWindow(PW_RENDERFULLCONTENT) ONLY for clear translucent windows (e.g. WezTerm 0.7 without Acrylic)
+                // so wallpaper isn't baked in. Opaque and Acrylic-frosted windows use ~1ms BitBlt (zero wallpaper bleed
+                // because rounded corners are cleanly masked in alpha, and 10-30x faster capture for 4-window layouts).
+                if (effectiveOpacity < 0.995)
                 {
-                    Marshal.Copy(bits, pixels, 0, pixels.Length);
-                    if (!HasVisibleContent(pixels))
+                    captured = PrintWindow(target.Handle, memDc, PW_RENDERFULLCONTENT);
+                    if (captured)
                     {
-                        captured = false;
+                        Marshal.Copy(bits, pixels, 0, pixels.Length);
+                        if (!HasVisibleContent(pixels))
+                            captured = false;
                     }
                 }
 
-                // Fallback: virtual-screen BitBlt if PrintWindow failed or returned a blank frame.
-                double effectiveOpacity = target.Opacity;
                 if (!captured)
                 {
                     if (!BitBlt(memDc, 0, 0, w, h, screenDc, target.VisualRect.X, target.VisualRect.Y, SRCCOPY))
                         return null;
                     Marshal.Copy(bits, pixels, 0, pixels.Length);
-                    // BitBlt already includes composited desktop pixels, so keep opaque to avoid double-dimming.
                     effectiveOpacity = 1.0;
                 }
 

@@ -661,6 +661,55 @@ namespace GlazeWindowAnimations.Tests
                 }
             });
 
+            Run("ScreenCapture_ResolveEffectiveOpacity_RespectsAcrylicBackdrop", delegate
+            {
+                // Clear WezTerm (backdrop=0 or 1): preserves configured 0.7 opacity
+                AssertNear(0.7, ScreenCapture.ResolveEffectiveOpacity(0.7, 0), 1e-6, "backdrop 0 keeps 0.7");
+                AssertNear(0.7, ScreenCapture.ResolveEffectiveOpacity(0.7, 1), 1e-6, "backdrop 1 keeps 0.7");
+                // Acrylic / Mica WezTerm (Ctrl+Shift+Alt+E -> backdrop=3): already frosted by DWM -> 1.0
+                AssertNear(1.0, ScreenCapture.ResolveEffectiveOpacity(0.7, 3), 1e-6, "acrylic backdrop uses 1.0");
+                AssertNear(1.0, ScreenCapture.ResolveEffectiveOpacity(0.7, 2), 1e-6, "mica backdrop uses 1.0");
+            });
+
+            Run("PixelSurface_StridedCropBorderAndCorners_FastPathMatchesSpec", delegate
+            {
+                int srcW = 30, srcH = 30;
+                int[] src = new int[srcW * srcH];
+                int bg = unchecked((int)0xB3060E13);
+                int marker = unchecked((int)0xFFE8F6F7);
+                for (int i = 0; i < src.Length; i++) src[i] = bg;
+                src[10 * srcW + 12] = marker;
+
+                int dstW = 48, dstH = 44, stride = 64;
+                int[] dst = new int[dstH * stride];
+
+                PixelSurfaceOps.BlitCropOrPadStrided(src, srcW, srcH, dst, dstW, dstH, stride, (uint)bg);
+                PixelSurfaceOps.DrawRoundedBorderStrided(dst, dstW, dstH, stride, 8, 3, 0xFF0E5A6Cu, 0xFF1132AAu);
+                PixelSurfaceOps.ApplyRoundedCornerMaskStrided(dst, dstW, dstH, stride, 8);
+
+                AssertEqual(marker, dst[10 * stride + 12], "1:1 pixel preserved with stride");
+                AssertEqual(bg, dst[35 * stride + 40], "padded interior has bg");
+                AssertEqual(255, (dst[1 * stride + 24] >> 24) & 0xFF, "top straight border opaque");
+                AssertEqual(255, (dst[22 * stride + 1] >> 24) & 0xFF, "left straight border opaque");
+                AssertEqual(255, (dst[22 * stride + (dstW - 2)] >> 24) & 0xFF, "right straight border opaque");
+                AssertEqual(0, (dst[0] >> 24) & 0xFF, "top-left corner transparent");
+                AssertEqual(0, (dst[(dstH - 1) * stride + (dstW - 1)] >> 24) & 0xFF, "bottom-right corner transparent");
+
+                for (int y = 0; y < dstH; y++)
+                {
+                    int row = y * stride;
+                    for (int x = 0; x < dstW; x++)
+                    {
+                        int p = dst[row + x];
+                        int a = (p >> 24) & 0xFF;
+                        int r = (p >> 16) & 0xFF;
+                        int g = (p >> 8) & 0xFF;
+                        int b = p & 0xFF;
+                        AssertTrue(r <= a && g <= a && b <= a, "premul invariant at " + x + "," + y);
+                    }
+                }
+            });
+
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "\nSummary: {0} passed, {1} failed.", _passed, _failed));
             return _failed == 0 ? 0 : 1;
         }
