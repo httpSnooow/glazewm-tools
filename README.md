@@ -6,6 +6,22 @@ Every tool compiles directly into a tiny native `.exe` using the `.NET Framework
 
 ---
 
+## Demos
+
+<p align="center">
+  <img src="./assets/focus-trail-demo.gif" alt="glazewm-focus-trail demo — smear cursor trail across tiled GlazeWM panes" width="860" />
+  <br />
+  <sub><strong>focus-trail</strong> — DWM VSync smear animation with chained Bézier momentum and landing pulse</sub>
+</p>
+
+<p align="center">
+  <img src="./assets/power-menu-demo.gif" alt="glazewm-power-menu demo — keyboard navigation and two-step destructive confirmation" width="860" />
+  <br />
+  <sub><strong>power-menu</strong> — keyboard-first visual menu with JSON theming and two-step destructive confirmation</sub>
+</p>
+
+---
+
 ## Included Tools
 
 ### Core GlazeWM IPC
