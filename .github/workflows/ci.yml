@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run all unit tests
+        shell: pwsh
+        run: .\build-all.ps1 -Test
+
+      - name: Build all tools (including native smart-focus sender)
+        shell: pwsh
+        run: .\build-all.ps1 -RequireNativeSender -DistDir dist
+
+      - name: Verify expected binaries
+        shell: pwsh
+        run: |
+          $expected = @(
+            "dist/auto-tiling/glazewm-auto-tiling.exe",
+            "dist/focus-trail/glazewm-focus-trail.exe",
+            "dist/smart-focus/glazewm-smart-focus.exe",
+            "dist/smart-focus/glazewm-smart-focus-send.exe",
+            "dist/scratchpad/glazewm-scratchpad.exe",
+            "dist/power-menu/glazewm-power-menu.exe",
+            "dist/wezterm-launcher/glazewm-wezterm-launcher.exe"
+          )
+          foreach ($bin in $expected) {
+            if (-not (Test-Path $bin)) {
+              throw "Expected binary missing: $bin"
+            }
+          }
+          Get-ChildItem dist -Recurse -File | Select-Object FullName, Length | Format-Table -AutoSize

@@ -1,0 +1,23 @@
+# Compiled binaries and debug symbols
+*.exe
+*.pdb
+*.obj
+
+# Runtime logs and transient state
+*.log
+*.tmp
+scratchpad/scratchpad-state.json
+focus-trail/wezterm-focus.json
+focus-trail/wezterm-blur.json
+focus-trail/wezterm-pane.json
+
+# Packaging output
+dist/
+*.zip
+SHA256SUMS.txt
+
+# Editor / OS clutter
+.vs/
+.vscode/
+Thumbs.db
+Desktop.ini

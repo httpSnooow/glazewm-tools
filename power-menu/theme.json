@@ -1,0 +1,14 @@
+{
+  "base": "#091318",
+  "surface": "#112028",
+  "overlay": "#1b313c",
+  "muted": "#6a8f9c",
+  "subtle": "#8fb5c2",
+  "text": "#e8f6f7",
+  "rose": "#38c4e5",
+  "lock": "#a6e6ee",
+  "sleep": "#93a8f4",
+  "reboot": "#f2cc7e",
+  "shutdown": "#ef7a68",
+  "exitWm": "#38c4e5"
+}

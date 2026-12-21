@@ -1,0 +1,56 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run all unit tests
+        shell: pwsh
+        run: .\build-all.ps1 -Test
+
+      - name: Build all tools
+        shell: pwsh
+        run: .\build-all.ps1 -RequireNativeSender -DistDir dist
+
+      - name: Package release archives & checksums
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0, 7))" }
+          New-Item -ItemType Directory -Path release -Force | Out-Null
+
+          Copy-Item LICENSE, README.md -Destination dist/ -Force
+          Compress-Archive -Path "dist/*" -DestinationPath "release/glazewm-tools-$version-win64.zip" -Force
+
+          $tools = @("auto-tiling", "focus-trail", "smart-focus", "scratchpad", "power-menu", "wezterm-launcher")
+          foreach ($t in $tools) {
+            Compress-Archive -Path "dist/$t/*" -DestinationPath "release/glazewm-$t-$version-win64.zip" -Force
+          }
+
+          Get-ChildItem release/*.zip | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Set-Content -Path "release/SHA256SUMS.txt" -Encoding ascii
+
+          Get-ChildItem release | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release/*.zip
+            release/SHA256SUMS.txt
