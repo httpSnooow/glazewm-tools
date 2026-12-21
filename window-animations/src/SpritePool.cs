@@ -114,6 +114,18 @@ namespace GlazeWindowAnimations
             ref BLENDFUNCTION pblend,
             int dwFlags);
 
+        [DllImport("user32.dll", EntryPoint = "UpdateLayeredWindow", SetLastError = true)]
+        private static extern bool UpdateLayeredWindowSizeOnly(
+            IntPtr hwnd,
+            IntPtr hdcDst,
+            IntPtr pptDstNull,
+            ref SIZE psize,
+            IntPtr hdcSrc,
+            ref POINT pptSrc,
+            int crKey,
+            ref BLENDFUNCTION pblend,
+            int dwFlags);
+
         [DllImport("user32.dll")]
         private static extern IntPtr GetDC(IntPtr hWnd);
 
@@ -292,13 +304,13 @@ namespace GlazeWindowAnimations
         }
 
         // Single contiguous Marshal.Copy + UpdateLayeredWindow (must run on UI thread).
-        internal bool FlushPreparedSurface(IntRect rect)
+        // When keepCurrentPosition is true, passes pptDst=NULL so ALL sprites move (X,Y) atomically together in EndDeferWindowPos.
+        internal bool FlushPreparedSurface(IntRect rect, bool keepCurrentPosition)
         {
             int dstW = rect.Width;
             int dstH = rect.Height;
             Marshal.Copy(_scratchBuffer, 0, _dibBits, dstH * _surfaceWidth);
 
-            POINT ptDst = new POINT(rect.X, rect.Y);
             SIZE sz = new SIZE(dstW, dstH);
             POINT ptSrc = new POINT(0, 0);
             BLENDFUNCTION blend = new BLENDFUNCTION
@@ -309,10 +321,21 @@ namespace GlazeWindowAnimations
                 AlphaFormat = AC_SRC_ALPHA
             };
 
-            bool ok = UpdateLayeredWindow(Handle, IntPtr.Zero, ref ptDst, ref sz, _memDc, ref ptSrc, 0, ref blend, ULW_ALPHA);
+            bool ok;
+            if (keepCurrentPosition && IsVisible)
+            {
+                ok = UpdateLayeredWindowSizeOnly(Handle, IntPtr.Zero, IntPtr.Zero, ref sz, _memDc, ref ptSrc, 0, ref blend, ULW_ALPHA);
+            }
+            else
+            {
+                POINT ptDst = new POINT(rect.X, rect.Y);
+                ok = UpdateLayeredWindow(Handle, IntPtr.Zero, ref ptDst, ref sz, _memDc, ref ptSrc, 0, ref blend, ULW_ALPHA);
+                if (ok)
+                    CurrentRect = rect;
+            }
+
             if (ok)
             {
-                CurrentRect = rect;
                 SurfacePrepared = true;
             }
             return ok;
@@ -323,7 +346,7 @@ namespace GlazeWindowAnimations
             if (!EnsureSurfaceForRect(rect))
                 return false;
             RenderSurfacePixels(rect);
-            return FlushPreparedSurface(rect);
+            return FlushPreparedSurface(rect, false);
         }
 
         private bool EnsureSurface(int requiredWidth, int requiredHeight)
@@ -566,12 +589,17 @@ namespace GlazeWindowAnimations
                 });
             }
 
-            // Step 3 (UI thread tight burst): Flush UpdateLayeredWindow for resized sprites back-to-back.
+            // Step 3 (UI thread): Upload resized surfaces WITHOUT moving (X,Y) on visible sprites, so Step 4 moves
+            // ALL sprites (resized + equal-size) to their new (X,Y) and Z-order atomically in ONE EndDeferWindowPos call!
             for (int k = 0; k < toRenderIndices.Count; k++)
             {
                 int idx = toRenderIndices[k];
-                if (orderedBackToFront[idx].Key.FlushPreparedSurface(orderedBackToFront[idx].Value))
+                SpriteWindow sp = orderedBackToFront[idx].Key;
+                bool keepPos = sp.IsVisible;
+                if (sp.FlushPreparedSurface(orderedBackToFront[idx].Value, keepPos) && !keepPos)
+                {
                     updatedByUlw[idx] = true;
+                }
             }
 
             // Apply atomic Z-order (focused sprite at HWND_TOP, siblings chained behind it) and GPU moves.

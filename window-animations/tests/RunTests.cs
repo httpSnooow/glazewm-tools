@@ -744,6 +744,21 @@ namespace GlazeWindowAnimations.Tests
                 }
             });
 
+            Run("ActiveWindowAnimation_WithStartTime_RebasesClockCleanly", delegate
+            {
+                AnimationConfig cfg = AnimationConfig.CreateDefault();
+                cfg.DurationMs = 180;
+                ActiveWindowAnimation anim = new ActiveWindowAnimation(
+                    "w1", new IntPtr(101),
+                    new IntRect(12, 631, 622, 557),
+                    new IntRect(646, 631, 622, 557),
+                    100, true);
+                ActiveWindowAnimation rebased = anim.WithStartTime(145);
+                AssertEqual(145L, rebased.StartTimeMs, "rebased StartTimeMs");
+                AssertNear(0.0, rebased.ComputeRawProgress(145, cfg), 1e-6, "0 progress at exact rebase");
+                AssertTrue(rebased.ComputeRawProgress(161, cfg) < 0.12, "first 16ms frame stays near start");
+            });
+
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "\nSummary: {0} passed, {1} failed.", _passed, _failed));
             return _failed == 0 ? 0 : 1;
         }

@@ -63,6 +63,11 @@ namespace GlazeWindowAnimations
             return ComputeRawProgress(nowMs, config) >= 1.0;
         }
 
+        public ActiveWindowAnimation WithStartTime(long newStartTimeMs)
+        {
+            return new ActiveWindowAnimation(WindowId, Handle, StartRect, TargetRect, newStartTimeMs, IsFocused);
+        }
+
         public IntRect EvaluateRect(long nowMs, AnimationConfig config)
         {
             double raw = ComputeRawProgress(nowMs, config);

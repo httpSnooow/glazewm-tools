@@ -201,6 +201,19 @@ namespace GlazeWindowAnimations
                     initialBatch.Add(new KeyValuePair<SpriteWindow, IntRect>(sprite, kv.Value.VisualRect));
                 }
 
+                // Order initialBatch focused-last so Z-order is focused-on-top from t=0.
+                initialBatch.Sort(delegate(KeyValuePair<SpriteWindow, IntRect> a, KeyValuePair<SpriteWindow, IntRect> b)
+                {
+                    bool af = false, bf = false;
+                    foreach (KeyValuePair<IntPtr, SpriteWindow> kv in _activeSprites)
+                    {
+                        if (kv.Value == a.Key) af = preFocusedHandles.Contains(kv.Key);
+                        if (kv.Value == b.Key) bf = preFocusedHandles.Contains(kv.Key);
+                    }
+                    if (af == bf) return 0;
+                    return af ? 1 : -1;
+                });
+
                 // Batch hide of tacky-borders + real windows so the crash-recovery journal flushes ONCE (~2ms vs ~200ms).
                 _hider.BeginBatch();
                 try
@@ -312,6 +325,18 @@ namespace GlazeWindowAnimations
                 else
                 {
                     _hider.Restore(anim.Handle);
+                }
+            }
+
+            // Rebase StartTimeMs AFTER unchanged restores & ReserveSurface so Frame 1 never jumps straight to 85%!
+            if (_activeAnims.Count > 0)
+            {
+                long rebasedNowMs = clock.ElapsedMilliseconds;
+                List<IntPtr> keys = new List<IntPtr>(_activeAnims.Keys);
+                for (int i = 0; i < keys.Count; i++)
+                {
+                    IntPtr h = keys[i];
+                    _activeAnims[h] = _activeAnims[h].WithStartTime(rebasedNowMs);
                 }
             }
 
