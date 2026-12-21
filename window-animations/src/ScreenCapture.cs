@@ -60,55 +60,80 @@ namespace GlazeWindowAnimations
             if (pixels == null || width <= 0 || height <= 0)
                 return 0xFF000000u;
 
-            int marginX = Math.Min(16, Math.Max(1, width / 10));
-            int marginY = Math.Min(16, Math.Max(1, height / 10));
-            int[] xs = new int[] { marginX, width / 2, Math.Max(0, width - 1 - marginX) };
-            int[] ys = new int[] { marginY, height / 2, Math.Max(0, height - 1 - marginY) };
+            // 32x32 grid histogram quantized into 4-step RGB buckets (fast & immune to busy TUI bars/edges).
+            // For translucent windows (opacity < 1.0), premultiplied background pixels cannot exceed opacity * 255
+            // in any channel, so bright opaque UI bars/text are filtered out of background candidates.
+            int stepX = Math.Max(1, width / 32);
+            int stepY = Math.Max(1, height / 32);
+            int maxBgChannel = opacity < 0.995
+                ? (int)Math.Ceiling(ClampDouble(opacity, 0.15, 1.0) * 255.0) + 4
+                : 255;
 
-            // Collect interior edge/corner samples and pick the darkest cluster (avoids text/UI accents).
-            int[] samples = new int[9];
-            int count = 0;
-            for (int yi = 0; yi < ys.Length; yi++)
+            Dictionary<int, int> bucketCounts = new Dictionary<int, int>();
+            Dictionary<int, int> bucketExact = new Dictionary<int, int>();
+            Dictionary<int, int> fallbackCounts = new Dictionary<int, int>();
+            Dictionary<int, int> fallbackExact = new Dictionary<int, int>();
+
+            for (int y = 0; y < height; y += stepY)
             {
-                for (int xi = 0; xi < xs.Length; xi++)
+                int row = y * width;
+                for (int x = 0; x < width; x += stepX)
                 {
-                    int idx = ys[yi] * width + xs[xi];
-                    if (idx >= 0 && idx < pixels.Length)
-                        samples[count++] = pixels[idx];
+                    int idx = row + x;
+                    if (idx >= pixels.Length)
+                        continue;
+
+                    int px = pixels[idx] & 0x00FFFFFF;
+                    int pr = (px >> 16) & 0xFF;
+                    int pg = (px >> 8) & 0xFF;
+                    int pb = px & 0xFF;
+                    int key = ((pr & 0xFC) << 16) | ((pg & 0xFC) << 8) | (pb & 0xFC);
+
+                    int cur;
+                    if (pr <= maxBgChannel && pg <= maxBgChannel && pb <= maxBgChannel)
+                    {
+                        if (bucketCounts.TryGetValue(key, out cur))
+                            bucketCounts[key] = cur + 1;
+                        else
+                        {
+                            bucketCounts[key] = 1;
+                            bucketExact[key] = px;
+                        }
+                    }
+
+                    if (fallbackCounts.TryGetValue(key, out cur))
+                        fallbackCounts[key] = cur + 1;
+                    else
+                    {
+                        fallbackCounts[key] = 1;
+                        fallbackExact[key] = px;
+                    }
                 }
             }
 
-            if (count == 0)
+            Dictionary<int, int> activeCounts = bucketCounts.Count > 0 ? bucketCounts : fallbackCounts;
+            Dictionary<int, int> activeExact = bucketCounts.Count > 0 ? bucketExact : fallbackExact;
+
+            if (activeCounts.Count == 0)
                 return 0xFF000000u;
 
-            // Choose the sample with the most neighbors within a small RGB tolerance (mode), breaking ties by luminance.
-            int bestSample = samples[0];
+            int bestKey = 0;
             int bestVotes = -1;
             int bestLum = int.MaxValue;
 
-            for (int i = 0; i < count; i++)
+            foreach (KeyValuePair<int, int> kv in activeCounts)
             {
-                int r1 = (samples[i] >> 16) & 0xFF;
-                int g1 = (samples[i] >> 8) & 0xFF;
-                int b1 = samples[i] & 0xFF;
-                int votes = 0;
-                for (int j = 0; j < count; j++)
+                int k = kv.Key;
+                int lum = ((k >> 16) & 0xFF) + ((k >> 8) & 0xFF) + (k & 0xFF);
+                if (kv.Value > bestVotes || (kv.Value == bestVotes && lum < bestLum))
                 {
-                    int r2 = (samples[j] >> 16) & 0xFF;
-                    int g2 = (samples[j] >> 8) & 0xFF;
-                    int b2 = samples[j] & 0xFF;
-                    if (Math.Abs(r1 - r2) + Math.Abs(g1 - g2) + Math.Abs(b1 - b2) <= 18)
-                        votes++;
-                }
-                int lum = r1 + g1 + b1;
-                if (votes > bestVotes || (votes == bestVotes && lum < bestLum))
-                {
-                    bestVotes = votes;
+                    bestVotes = kv.Value;
                     bestLum = lum;
-                    bestSample = samples[i];
+                    bestKey = k;
                 }
             }
 
+            int bestSample = activeExact[bestKey];
             int r = (bestSample >> 16) & 0xFF;
             int g = (bestSample >> 8) & 0xFF;
             int b = bestSample & 0xFF;
@@ -184,6 +209,135 @@ namespace GlazeWindowAnimations
 
                 pixels[i] = (a << 24) | (r << 16) | (g << 8) | b;
             }
+        }
+
+        public static void DrawRoundedBorder(
+            int[] pixels,
+            int width,
+            int height,
+            int cornerRadiusPx,
+            int borderWidthPx,
+            uint colorStartArgb,
+            uint colorEndArgb)
+        {
+            if (pixels == null || width <= 2 || height <= 2 || borderWidthPx <= 0)
+                return;
+
+            int bw = Math.Min(borderWidthPx, Math.Min(width / 2, height / 2));
+            int r = Math.Min(Math.Max(0, cornerRadiusPx), Math.Min(width / 2, height / 2));
+            int band = Math.Max(bw + 1, r + bw + 1);
+
+            double sa = ((colorStartArgb >> 24) & 0xFFu) / 255.0;
+            double sr = (colorStartArgb >> 16) & 0xFFu;
+            double sg = (colorStartArgb >> 8) & 0xFFu;
+            double sb = colorStartArgb & 0xFFu;
+
+            double ea = ((colorEndArgb >> 24) & 0xFFu) / 255.0;
+            double er = (colorEndArgb >> 16) & 0xFFu;
+            double eg = (colorEndArgb >> 8) & 0xFFu;
+            double eb = colorEndArgb & 0xFFu;
+
+            if (sa <= 0.001 && ea <= 0.001)
+                return;
+
+            double halfW = width * 0.5;
+            double halfH = height * 0.5;
+            double innerHalfW = Math.Max(0.0, halfW - r);
+            double innerHalfH = Math.Max(0.0, halfH - r);
+            double invDenom = 1.0 / Math.Max(1.0, (width - 1) + (height - 1));
+
+            for (int y = 0; y < height; y++)
+            {
+                bool inVerticalBand = y < band || y >= height - band;
+                int row = y * width;
+                double py = Math.Abs((y + 0.5) - halfH) - innerHalfH;
+                double qy = py > 0.0 ? py : 0.0;
+
+                if (inVerticalBand)
+                {
+                    for (int x = 0; x < width; x++)
+                    {
+                        BlendBorderPixel(pixels, row + x, x, y, width, height, halfW, innerHalfW, r, bw, py, qy, invDenom, sa, sr, sg, sb, ea, er, eg, eb);
+                    }
+                }
+                else
+                {
+                    int leftEnd = Math.Min(band, width);
+                    for (int x = 0; x < leftEnd; x++)
+                    {
+                        BlendBorderPixel(pixels, row + x, x, y, width, height, halfW, innerHalfW, r, bw, py, qy, invDenom, sa, sr, sg, sb, ea, er, eg, eb);
+                    }
+                    int rightStart = Math.Max(leftEnd, width - band);
+                    for (int x = rightStart; x < width; x++)
+                    {
+                        BlendBorderPixel(pixels, row + x, x, y, width, height, halfW, innerHalfW, r, bw, py, qy, invDenom, sa, sr, sg, sb, ea, er, eg, eb);
+                    }
+                }
+            }
+        }
+
+        private static void BlendBorderPixel(
+            int[] pixels,
+            int index,
+            int x,
+            int y,
+            int width,
+            int height,
+            double halfW,
+            double innerHalfW,
+            int r,
+            int bw,
+            double py,
+            double qy,
+            double invDenom,
+            double sa, double sr, double sg, double sb,
+            double ea, double er, double eg, double eb)
+        {
+            // Signed distance to rounded-rectangle outer boundary (negative inside, 0 at edge).
+            double px = Math.Abs((x + 0.5) - halfW) - innerHalfW;
+            double qx = px > 0.0 ? px : 0.0;
+            double outside = Math.Sqrt(qx * qx + qy * qy);
+            double inside = Math.Min(Math.Max(px, py), 0.0);
+            double sdf = outside + inside - r;
+
+            // Inside the border ring: -bw <= sdf <= 0 (with 1px soft AA on inner edge).
+            if (sdf > 0.5 || sdf < -(bw + 0.5))
+                return;
+
+            double innerCov = ClampDouble(sdf + bw + 0.5, 0.0, 1.0);
+            double outerCov = ClampDouble(0.5 - sdf, 0.0, 1.0);
+            double cov = innerCov < outerCov ? innerCov : outerCov;
+            if (cov <= 0.001)
+                return;
+
+            // Diagonal gradient matching tacky-borders: start=(0,1) bottom-left -> end=(1,0) top-right.
+            double t = ClampDouble((x + (height - 1 - y)) * invDenom, 0.0, 1.0);
+            double alpha = (sa + (ea - sa) * t) * cov;
+            if (alpha <= 0.001)
+                return;
+
+            double br = sr + (er - sr) * t;
+            double bg = sg + (eg - sg) * t;
+            double bb = sb + (eb - sb) * t;
+
+            // Premultiplied SourceOver: out = src_premul + dst_premul * (1 - alpha)
+            int dst = pixels[index];
+            double dstA = ((dst >> 24) & 0xFF) / 255.0;
+            double dstR = (dst >> 16) & 0xFF;
+            double dstG = (dst >> 8) & 0xFF;
+            double dstB = dst & 0xFF;
+
+            double invA = 1.0 - alpha;
+            int outA = (int)Math.Round(ClampDouble((alpha + dstA * invA) * 255.0, 0.0, 255.0));
+            int outR = (int)Math.Round(ClampDouble(br * alpha + dstR * invA, 0.0, 255.0));
+            int outG = (int)Math.Round(ClampDouble(bg * alpha + dstG * invA, 0.0, 255.0));
+            int outB = (int)Math.Round(ClampDouble(bb * alpha + dstB * invA, 0.0, 255.0));
+
+            if (outR > outA) outR = outA;
+            if (outG > outA) outG = outA;
+            if (outB > outA) outB = outA;
+
+            pixels[index] = (outA << 24) | (outR << 16) | (outG << 8) | outB;
         }
 
         public static void ApplyRoundedCornerMask(int[] pixels, int width, int height, int radius)

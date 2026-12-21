@@ -32,6 +32,10 @@ namespace GlazeWindowAnimations
         private CapturedSpriteBitmap _bitmap;
         private ResizeMode _resizeMode = ResizeMode.Crop;
         private int _cornerRadiusPx = 8;
+        private bool _borderEnabled;
+        private int _borderWidthPx;
+        private uint _borderStartArgb;
+        private uint _borderEndArgb;
 
         // Reusable top-down 32bpp premultiplied DIBSection for zero-flicker UpdateLayeredWindow
         private IntPtr _memDc = IntPtr.Zero;
@@ -45,6 +49,8 @@ namespace GlazeWindowAnimations
 
         public IntRect CurrentRect { get; internal set; }
         public bool IsVisible { get; internal set; }
+        internal bool SurfacePrepared { get; set; }
+        public bool IsTranslucent { get { return _bitmap != null && _bitmap.Opacity < 0.995; } }
         public IntPtr Hwnd { get { return Handle; } }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -163,12 +169,33 @@ namespace GlazeWindowAnimations
             IsVisible = false;
         }
 
-        public void AttachBitmap(CapturedSpriteBitmap bmp, ResizeMode resizeMode, int cornerRadiusPx)
+        public void AttachBitmap(
+            CapturedSpriteBitmap bmp,
+            ResizeMode resizeMode,
+            int cornerRadiusPx,
+            bool borderEnabled,
+            int borderWidthPx,
+            uint borderStartArgb,
+            uint borderEndArgb)
         {
             ReleaseBitmap();
             _bitmap = bmp;
             _resizeMode = resizeMode;
             _cornerRadiusPx = Math.Max(0, cornerRadiusPx);
+            _borderEnabled = borderEnabled && borderWidthPx > 0;
+            _borderWidthPx = Math.Max(0, borderWidthPx);
+            _borderStartArgb = borderStartArgb;
+            _borderEndArgb = borderEndArgb;
+            SurfacePrepared = false;
+        }
+
+        public void UpdateBorderStyle(bool borderEnabled, int borderWidthPx, uint borderStartArgb, uint borderEndArgb)
+        {
+            _borderEnabled = borderEnabled && borderWidthPx > 0;
+            _borderWidthPx = Math.Max(0, borderWidthPx);
+            _borderStartArgb = borderStartArgb;
+            _borderEndArgb = borderEndArgb;
+            SurfacePrepared = false;
         }
 
         public void ReleaseBitmap()
@@ -191,6 +218,7 @@ namespace GlazeWindowAnimations
                 IsVisible = false;
             }
             CurrentRect = new IntRect(0, 0, 0, 0);
+            SurfacePrepared = false;
         }
 
         internal bool PresentSurface(IntRect rect)
@@ -225,6 +253,18 @@ namespace GlazeWindowAnimations
                     dstW,
                     dstH,
                     _bitmap.BackgroundPremul);
+            }
+
+            if (_borderEnabled && _borderWidthPx > 0)
+            {
+                PixelSurfaceOps.DrawRoundedBorder(
+                    _scratchBuffer,
+                    dstW,
+                    dstH,
+                    _cornerRadiusPx,
+                    _borderWidthPx,
+                    _borderStartArgb,
+                    _borderEndArgb);
             }
 
             if (_cornerRadiusPx > 0)
@@ -262,6 +302,7 @@ namespace GlazeWindowAnimations
             if (ok)
             {
                 CurrentRect = rect;
+                SurfacePrepared = true;
             }
             return ok;
         }
@@ -476,14 +517,18 @@ namespace GlazeWindowAnimations
                 if (sprite == null || sprite.Hwnd == IntPtr.Zero || rect.IsEmpty)
                     continue;
 
-                bool sameSize = sprite.IsVisible &&
-                                sprite.CurrentRect.Width == rect.Width &&
-                                sprite.CurrentRect.Height == rect.Height;
+                bool alreadyReady = (sprite.IsVisible || sprite.SurfacePrepared) &&
+                                    sprite.CurrentRect.Width == rect.Width &&
+                                    sprite.CurrentRect.Height == rect.Height;
 
-                if (forceInitialPaint || !sameSize)
+                if (forceInitialPaint || !alreadyReady)
                 {
                     if (sprite.PresentSurface(rect))
                         updatedByUlw[i] = true;
+                }
+                else if (!sprite.IsVisible && sprite.SurfacePrepared && sprite.CurrentRect.Equals(rect))
+                {
+                    updatedByUlw[i] = true;
                 }
             }
 

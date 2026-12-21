@@ -9,6 +9,13 @@
   "fallbackFps": 144,
   "handoffDelayFrames": 2,
   "focusedOnTop": true,
+  "hideTackyBorders": true,
+  "border": {
+    "enabled": true,
+    "widthPx": 3,
+    "activeColors": ["#0e5a6c", "#1132aa"],
+    "inactiveColor": "#1b313c88"
+  },
   "ipcUri": "ws://127.0.0.1:6123",
   "processOpacity": {
     "wezterm-gui": 0.7

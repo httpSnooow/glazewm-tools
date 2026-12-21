@@ -172,6 +172,14 @@ namespace GlazeWindowAnimations
                 List<IntPtr> newlyCapturedHandles = new List<IntPtr>();
                 int radius = _config.RoundedCorners ? _config.CornerRadiusPx : 0;
 
+                // Map handles to focus state so initial sprite surface carries the exact active/inactive border.
+                HashSet<IntPtr> preFocusedHandles = new HashSet<IntPtr>();
+                for (int i = 0; i < scope.Candidates.Count; i++)
+                {
+                    if (scope.Candidates[i].HasFocus)
+                        preFocusedHandles.Add(scope.Candidates[i].Handle);
+                }
+
                 foreach (KeyValuePair<IntPtr, CapturedSpriteBitmap> kv in captured)
                 {
                     SpriteWindow sprite = _sprites.Acquire();
@@ -181,16 +189,32 @@ namespace GlazeWindowAnimations
                         continue;
                     }
 
-                    sprite.AttachBitmap(kv.Value, _config.ResizeMode, radius);
+                    bool isFoc = preFocusedHandles.Contains(kv.Key);
+                    uint bStart = isFoc ? _config.ActiveBorderStartArgb : _config.InactiveBorderArgb;
+                    uint bEnd = isFoc ? _config.ActiveBorderEndArgb : _config.InactiveBorderArgb;
+                    sprite.AttachBitmap(kv.Value, _config.ResizeMode, radius, _config.BorderEnabled, _config.BorderWidthPx, bStart, bEnd);
+                    // Pre-upload DIB surface while hidden so Show + Hide happen back-to-back in <0.3ms (zero double-stack flash).
+                    sprite.PresentSurface(kv.Value.VisualRect);
+
                     _activeSprites[kv.Key] = sprite;
                     newlyCapturedHandles.Add(kv.Key);
                     initialBatch.Add(new KeyValuePair<SpriteWindow, IntRect>(sprite, kv.Value.VisualRect));
                 }
 
-                // Paint sprites at exact pre-move positions BEFORE hiding real windows -> zero flicker.
+                // Hide static tacky-borders overlays so they don't jump statically to targetRect while sprites slide.
+                if (_config.HideTackyBorders && !isMidFlight)
+                {
+                    List<IntPtr> borderHwnds = WindowHider.FindVisibleTackyBorderHandles();
+                    for (int i = 0; i < borderHwnds.Count; i++)
+                    {
+                        _hider.TryHide(borderHwnds[i]);
+                    }
+                }
+
+                // Show pre-rendered sprites and immediately hide real windows in the same DWM frame.
                 if (initialBatch.Count > 0)
                 {
-                    SpritePool.CommitBatch(initialBatch, true);
+                    SpritePool.CommitBatch(initialBatch, false);
                 }
 
                 for (int i = 0; i < newlyCapturedHandles.Count; i++)
@@ -328,19 +352,33 @@ namespace GlazeWindowAnimations
             if (_abortRequested)
                 return;
 
-            // Flicker-free handoff: snap to exact target, restore real windows underneath, wait N VSyncs, then hide sprites.
+            // Flicker-free handoff: snap to exact target, align to VSync, and reveal real windows.
+            // For translucent sprites (e.g. WezTerm 0.7), reveal real windows and hide sprites in the SAME VSync frame
+            // so two 70% surfaces never stack into a 91% dark flash during handoffDelayFrames.
             SetWatcherArmed(false);
             frameBatch.Clear();
+            bool hasTranslucent = false;
             List<ActiveWindowAnimation> finalOrdered = BuildOrderedActiveList();
             for (int i = 0; i < finalOrdered.Count; i++)
             {
                 SpriteWindow sprite;
                 if (_activeSprites.TryGetValue(finalOrdered[i].Handle, out sprite))
                 {
+                    if (sprite.IsTranslucent)
+                        hasTranslucent = true;
                     frameBatch.Add(new KeyValuePair<SpriteWindow, IntRect>(sprite, finalOrdered[i].TargetRect));
                 }
             }
             SpritePool.CommitBatch(frameBatch, false);
+
+            if (hasTranslucent)
+            {
+                WaitNextFrame(clock, _config.UseVsync, fallbackIntervalMs);
+                _hider.RestoreAll();
+                _sprites.ReleaseAll();
+                _activeSprites.Clear();
+                return;
+            }
 
             _hider.RestoreAll();
 
@@ -457,11 +495,19 @@ namespace GlazeWindowAnimations
                 s1.AttachBitmap(
                     ScreenCapture.CreateSyntheticCard(left50, Color.FromArgb(9, 19, 24), Color.FromArgb(56, 196, 229), "Focused Window (WezTerm 70%)", 0.70),
                     cfg.ResizeMode,
-                    radius);
+                    radius,
+                    cfg.BorderEnabled,
+                    cfg.BorderWidthPx,
+                    cfg.ActiveBorderStartArgb,
+                    cfg.ActiveBorderEndArgb);
                 s2.AttachBitmap(
                     ScreenCapture.CreateSyntheticCard(right50, Color.FromArgb(31, 29, 46), Color.FromArgb(156, 207, 216), "Sibling Window (Code 100%)", 1.0),
                     cfg.ResizeMode,
-                    radius);
+                    radius,
+                    cfg.BorderEnabled,
+                    cfg.BorderWidthPx,
+                    cfg.InactiveBorderArgb,
+                    cfg.InactiveBorderArgb);
 
                 List<KeyValuePair<SpriteWindow, IntRect>> init = new List<KeyValuePair<SpriteWindow, IntRect>>
                 {

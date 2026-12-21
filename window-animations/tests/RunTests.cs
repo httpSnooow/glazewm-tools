@@ -592,6 +592,75 @@ namespace GlazeWindowAnimations.Tests
                 AssertEqual(bg, grown[24 * 30 + 29], "expanded area filled with sampled premul bg");
             });
 
+            Run("Config_ParsesBorderConfigAndDefaults", delegate
+            {
+                AnimationConfig def = AnimationConfig.CreateDefault();
+                AssertEqual(true, def.BorderEnabled, "BorderEnabled default true");
+                AssertEqual(3, def.BorderWidthPx, "BorderWidthPx default 3");
+                AssertEqual(0xFF0E5A6Cu, def.ActiveBorderStartArgb, "active start #0e5a6c");
+                AssertEqual(0xFF1132AAu, def.ActiveBorderEndArgb, "active end #1132aa");
+                AssertEqual(0x881B313Cu, def.InactiveBorderArgb, "inactive #1b313c88");
+
+                AnimationConfig custom = AnimationConfig.LoadFromJson(
+                    "{\"border\":{\"enabled\":false,\"widthPx\":2,\"activeColors\":[\"#ff0000\",\"#0000ff\"],\"inactiveColor\":\"#22334466\"}}");
+                AssertEqual(false, custom.BorderEnabled, "BorderEnabled override");
+                AssertEqual(2, custom.BorderWidthPx, "BorderWidthPx override");
+                AssertEqual(0xFFFF0000u, custom.ActiveBorderStartArgb, "custom start");
+                AssertEqual(0xFF0000FFu, custom.ActiveBorderEndArgb, "custom end");
+                AssertEqual(0x66223344u, custom.InactiveBorderArgb, "custom inactive");
+            });
+
+            Run("PixelSurface_GridBackgroundSampling_IgnoresBusyTuiEdges", delegate
+            {
+                int w = 64, h = 64;
+                int bg = unchecked((int)0xFF060E13);
+                int bar = unchecked((int)0xFF93A8F4);
+                int[] px = new int[w * h];
+                for (int i = 0; i < px.Length; i++) px[i] = bg;
+                // Fill top and bottom 18 rows with bright TUI bars (defeats naive edge/corner sampling)
+                for (int y = 0; y < 18; y++)
+                    for (int x = 0; x < w; x++) px[y * w + x] = bar;
+                for (int y = h - 18; y < h; y++)
+                    for (int x = 0; x < w; x++) px[y * w + x] = bar;
+
+                uint sampled = PixelSurfaceOps.SampleBackgroundPremul(px, w, h, 0.7);
+                int sr = (int)((sampled >> 16) & 0xFF);
+                int sg = (int)((sampled >> 8) & 0xFF);
+                int sb = (int)(sampled & 0xFF);
+                AssertTrue(Math.Abs(sr - 6) <= 4 && Math.Abs(sg - 14) <= 4 && Math.Abs(sb - 19) <= 4,
+                    "grid mode still finds true #060E13 bg, got " + sampled.ToString("X8"));
+            });
+
+            Run("PixelSurface_DrawRoundedBorder_DrawsGradientAndKeepsPremulInvariant", delegate
+            {
+                int w = 48, h = 48;
+                int bg = unchecked((int)0xB3060E13);
+                int[] px = new int[w * h];
+                for (int i = 0; i < px.Length; i++) px[i] = bg;
+
+                PixelSurfaceOps.DrawRoundedBorder(px, w, h, 8, 3, 0xFF0E5A6Cu, 0xFF1132AAu);
+                PixelSurfaceOps.ApplyRoundedCornerMask(px, w, h, 8);
+
+                // Center interior pixel stays untouched
+                AssertEqual(bg, px[24 * w + 24], "center untouched");
+                // Mid-top edge pixel (x=24, y=1) painted with opaque border gradient
+                int topEdge = px[1 * w + 24];
+                AssertEqual(255, (topEdge >> 24) & 0xFF, "top border edge opaque");
+                AssertTrue(topEdge != bg, "top border edge changed from bg");
+                // Outer corner (0,0) remains transparent
+                AssertEqual(0, (px[0] >> 24) & 0xFF, "corner stays transparent");
+
+                for (int i = 0; i < px.Length; i++)
+                {
+                    int p = px[i];
+                    int a = (p >> 24) & 0xFF;
+                    int r = (p >> 16) & 0xFF;
+                    int g = (p >> 8) & 0xFF;
+                    int b = p & 0xFF;
+                    AssertTrue(r <= a && g <= a && b <= a, "premul invariant at " + i);
+                }
+            });
+
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "\nSummary: {0} passed, {1} failed.", _passed, _failed));
             return _failed == 0 ? 0 : 1;
         }

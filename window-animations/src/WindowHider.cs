@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -197,6 +198,62 @@ namespace GlazeWindowAnimations
         private readonly string _journalPath;
         private readonly Dictionary<IntPtr, HiddenWindowSnapshot> _hidden = new Dictionary<IntPtr, HiddenWindowSnapshot>();
         private bool _disposed;
+
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        public static List<IntPtr> FindVisibleTackyBorderHandles()
+        {
+            List<IntPtr> handles = new List<IntPtr>();
+            HashSet<uint> tackyPids = new HashSet<uint>();
+
+            try
+            {
+                Process[] procs = Process.GetProcessesByName("tacky-borders");
+                for (int i = 0; i < procs.Length; i++)
+                {
+                    try { tackyPids.Add((uint)procs[i].Id); } catch { }
+                    try { procs[i].Dispose(); } catch { }
+                }
+            }
+            catch
+            {
+                return handles;
+            }
+
+            if (tackyPids.Count == 0)
+                return handles;
+
+            StringBuilder cls = new StringBuilder(64);
+            EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+            {
+                uint pid;
+                GetWindowThreadProcessId(hWnd, out pid);
+                if (!tackyPids.Contains(pid) || !IsWindowVisible(hWnd))
+                    return true;
+
+                cls.Length = 0;
+                if (GetClassNameW(hWnd, cls, cls.Capacity) > 0 &&
+                    string.Equals(cls.ToString(), "border", StringComparison.OrdinalIgnoreCase))
+                {
+                    handles.Add(hWnd);
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            return handles;
+        }
 
         public static string DefaultJournalPath
         {

@@ -43,6 +43,12 @@ namespace GlazeWindowAnimations
         public StretchMode StretchMode { get; set; }
         public ResizeMode ResizeMode { get; set; }
         public bool FocusedOnTop { get; set; }
+        public bool BorderEnabled { get; set; }
+        public int BorderWidthPx { get; set; }
+        public uint ActiveBorderStartArgb { get; set; }
+        public uint ActiveBorderEndArgb { get; set; }
+        public uint InactiveBorderArgb { get; set; }
+        public bool HideTackyBorders { get; set; }
         public string IpcUri { get; set; }
         public HashSet<string> SkipProcesses { get; set; }
         public Dictionary<string, double> ProcessOpacity { get; set; }
@@ -80,6 +86,12 @@ namespace GlazeWindowAnimations
                 StretchMode = StretchMode.Halftone,
                 ResizeMode = ResizeMode.Crop,
                 FocusedOnTop = true,
+                BorderEnabled = true,
+                BorderWidthPx = 3,
+                ActiveBorderStartArgb = 0xFF0E5A6Cu,
+                ActiveBorderEndArgb = 0xFF1132AAu,
+                InactiveBorderArgb = 0x881B313Cu,
+                HideTackyBorders = true,
                 IpcUri = "ws://127.0.0.1:6123",
                 SkipProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
                 ProcessOpacity = defaultOpacity
@@ -142,6 +154,50 @@ namespace GlazeWindowAnimations
 
                 if (TryGetBool(root, "focusedOnTop", out boolVal))
                     cfg.FocusedOnTop = boolVal;
+
+                if (TryGetBool(root, "hideTackyBorders", out boolVal))
+                    cfg.HideTackyBorders = boolVal;
+
+                object borderObj;
+                if (TryGetValueIgnoreCase(root, "border", out borderObj))
+                {
+                    Dictionary<string, object> bDict = borderObj as Dictionary<string, object>;
+                    if (bDict != null)
+                    {
+                        bool bEnabled;
+                        if (TryGetBool(bDict, "enabled", out bEnabled))
+                            cfg.BorderEnabled = bEnabled;
+
+                        int bWidth;
+                        if (TryGetInt(bDict, "widthPx", out bWidth))
+                            cfg.BorderWidthPx = ClampInt(bWidth, 0, 12);
+
+                        string inactiveHex;
+                        uint parsedColor;
+                        if (TryGetString(bDict, "inactiveColor", out inactiveHex) && TryParseRgbaHex(inactiveHex, out parsedColor))
+                            cfg.InactiveBorderArgb = parsedColor;
+
+                        object activeColorsObj;
+                        if (TryGetValueIgnoreCase(bDict, "activeColors", out activeColorsObj))
+                        {
+                            object[] cols = activeColorsObj as object[];
+                            if (cols != null && cols.Length >= 1)
+                            {
+                                uint c0;
+                                if (cols[0] is string && TryParseRgbaHex((string)cols[0], out c0))
+                                {
+                                    cfg.ActiveBorderStartArgb = c0;
+                                    cfg.ActiveBorderEndArgb = c0;
+                                }
+                                uint c1;
+                                if (cols.Length >= 2 && cols[1] is string && TryParseRgbaHex((string)cols[1], out c1))
+                                {
+                                    cfg.ActiveBorderEndArgb = c1;
+                                }
+                            }
+                        }
+                    }
+                }
 
                 if (TryGetString(root, "ipcUri", out strVal) && !string.IsNullOrWhiteSpace(strVal))
                     cfg.IpcUri = strVal.Trim();
@@ -342,6 +398,40 @@ namespace GlazeWindowAnimations
             if (value < min) return min;
             if (value > max) return max;
             return value;
+        }
+
+        // Parses #RRGGBB or #RRGGBBAA (CSS/tacky-borders RGBA hex) into 0xAARRGGBB.
+        public static bool TryParseRgbaHex(string hex, out uint argb)
+        {
+            argb = 0;
+            if (string.IsNullOrWhiteSpace(hex))
+                return false;
+
+            string s = hex.Trim();
+            if (s.StartsWith("#"))
+                s = s.Substring(1);
+
+            if (s.Length == 6)
+            {
+                uint rgb;
+                if (!uint.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out rgb))
+                    return false;
+                argb = 0xFF000000u | rgb;
+                return true;
+            }
+            if (s.Length == 8)
+            {
+                uint rgba;
+                if (!uint.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out rgba))
+                    return false;
+                uint r = (rgba >> 24) & 0xFFu;
+                uint g = (rgba >> 16) & 0xFFu;
+                uint b = (rgba >> 8) & 0xFFu;
+                uint a = rgba & 0xFFu;
+                argb = (a << 24) | (r << 16) | (g << 8) | b;
+                return true;
+            }
+            return false;
         }
     }
 
