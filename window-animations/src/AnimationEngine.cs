@@ -201,30 +201,38 @@ namespace GlazeWindowAnimations
                     initialBatch.Add(new KeyValuePair<SpriteWindow, IntRect>(sprite, kv.Value.VisualRect));
                 }
 
-                // Hide static tacky-borders overlays so they don't jump statically to targetRect while sprites slide.
-                if (_config.HideTackyBorders && !isMidFlight)
+                // Batch hide of tacky-borders + real windows so the crash-recovery journal flushes ONCE (~2ms vs ~200ms).
+                _hider.BeginBatch();
+                try
                 {
-                    List<IntPtr> borderHwnds = WindowHider.FindVisibleTackyBorderHandles();
-                    for (int i = 0; i < borderHwnds.Count; i++)
+                    if (_config.HideTackyBorders && !isMidFlight)
                     {
-                        _hider.TryHide(borderHwnds[i]);
+                        List<IntPtr> borderHwnds = WindowHider.FindVisibleTackyBorderHandles();
+                        for (int i = 0; i < borderHwnds.Count; i++)
+                        {
+                            _hider.TryHide(borderHwnds[i]);
+                        }
+                    }
+
+                    // Show pre-rendered sprites and immediately hide real windows in the same DWM frame.
+                    if (initialBatch.Count > 0)
+                    {
+                        SpritePool.CommitBatch(initialBatch, false);
+                    }
+
+                    for (int i = 0; i < newlyCapturedHandles.Count; i++)
+                    {
+                        IntPtr h = newlyCapturedHandles[i];
+                        if (!_hider.TryHide(h))
+                        {
+                            // Elevated (UIPI) or UpdateLayeredWindow: exclude cleanly without blocking swap.
+                            ReleaseSpriteForHandle(h);
+                        }
                     }
                 }
-
-                // Show pre-rendered sprites and immediately hide real windows in the same DWM frame.
-                if (initialBatch.Count > 0)
+                finally
                 {
-                    SpritePool.CommitBatch(initialBatch, false);
-                }
-
-                for (int i = 0; i < newlyCapturedHandles.Count; i++)
-                {
-                    IntPtr h = newlyCapturedHandles[i];
-                    if (!_hider.TryHide(h))
-                    {
-                        // Elevated (UIPI) or UpdateLayeredWindow: exclude cleanly without blocking swap.
-                        ReleaseSpriteForHandle(h);
-                    }
+                    _hider.EndBatch();
                 }
             }
 
@@ -266,12 +274,23 @@ namespace GlazeWindowAnimations
                 startNowMs,
                 _config);
 
-            for (int i = 0; i < plan.UnchangedHandles.Count; i++)
+            if (plan.UnchangedHandles.Count > 0)
             {
-                IntPtr h = plan.UnchangedHandles[i];
-                _hider.Restore(h);
-                ReleaseSpriteForHandle(h);
-                _activeAnims.Remove(h);
+                _hider.BeginBatch();
+                try
+                {
+                    for (int i = 0; i < plan.UnchangedHandles.Count; i++)
+                    {
+                        IntPtr h = plan.UnchangedHandles[i];
+                        _hider.Restore(h);
+                        ReleaseSpriteForHandle(h);
+                        _activeAnims.Remove(h);
+                    }
+                }
+                finally
+                {
+                    _hider.EndBatch();
+                }
             }
 
             _activeAnims.Clear();
@@ -282,11 +301,13 @@ namespace GlazeWindowAnimations
                 if (_activeSprites.TryGetValue(anim.Handle, out sprite))
                 {
                     _activeAnims[anim.Handle] = anim;
-                    // Pre-allocate DIB surface to max(start, target) + overshoot headroom ONCE so growing sprites
-                    // never destroy/recreate CreateDIBSection mid-animation.
-                    int maxW = Math.Max(anim.StartRect.Width, anim.TargetRect.Width) + 96;
-                    int maxH = Math.Max(anim.StartRect.Height, anim.TargetRect.Height) + 96;
-                    sprite.ReserveSurface(maxW, maxH);
+                    // Pre-allocate DIB surface ONLY when resizing so equal-size GPU moves stay zero-allocation.
+                    if (anim.StartRect.Width != anim.TargetRect.Width || anim.StartRect.Height != anim.TargetRect.Height)
+                    {
+                        int maxW = Math.Max(anim.StartRect.Width, anim.TargetRect.Width) + 96;
+                        int maxH = Math.Max(anim.StartRect.Height, anim.TargetRect.Height) + 96;
+                        sprite.ReserveSurface(maxW, maxH);
+                    }
                 }
                 else
                 {

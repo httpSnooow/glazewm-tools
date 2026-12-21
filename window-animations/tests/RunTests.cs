@@ -710,6 +710,40 @@ namespace GlazeWindowAnimations.Tests
                 }
             });
 
+            Run("WindowHider_BatchMode_FlushesJournalOnceAtomically", delegate
+            {
+                FakeStyleBackend backend = new FakeStyleBackend();
+                IntPtr h1 = new IntPtr(5001);
+                IntPtr h2 = new IntPtr(5002);
+                IntPtr h3 = new IntPtr(5003);
+                backend.Register(h1, 0x00000100L, false, 0, 255, 0);
+                backend.Register(h2, 0x00000100L, false, 0, 255, 0);
+                backend.Register(h3, 0x00000100L, false, 0, 255, 0);
+                string journal = Path.Combine(Path.GetTempPath(), "test-wa-batch-journal.txt");
+                string tmp = journal + ".tmp";
+                try
+                {
+                    using (WindowHider hider = new WindowHider(backend, journal))
+                    {
+                        hider.BeginBatch();
+                        AssertTrue(hider.TryHide(h1), "hide h1");
+                        AssertTrue(hider.TryHide(h2), "hide h2");
+                        AssertTrue(hider.TryHide(h3), "hide h3");
+                        AssertTrue(!File.Exists(journal), "journal deferred during batch");
+                        hider.EndBatch();
+
+                        AssertTrue(File.Exists(journal), "journal flushed on EndBatch");
+                        AssertTrue(!File.Exists(tmp), "no tmp leftover");
+                        AssertEqual(3, File.ReadAllLines(journal).Length, "all 3 handles in single flush");
+                    }
+                }
+                finally
+                {
+                    if (File.Exists(journal)) File.Delete(journal);
+                    if (File.Exists(tmp)) File.Delete(tmp);
+                }
+            });
+
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "\nSummary: {0} passed, {1} failed.", _passed, _failed));
             return _failed == 0 ? 0 : 1;
         }

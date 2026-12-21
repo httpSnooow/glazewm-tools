@@ -197,7 +197,18 @@ namespace GlazeWindowAnimations
         private readonly IWindowStyleBackend _backend;
         private readonly string _journalPath;
         private readonly Dictionary<IntPtr, HiddenWindowSnapshot> _hidden = new Dictionary<IntPtr, HiddenWindowSnapshot>();
+        private int _batchDepth;
+        private bool _journalDirty;
         private bool _disposed;
+
+        private static readonly object _tackyCacheLock = new object();
+        private static HashSet<uint> _cachedTackyPids = new HashSet<uint>();
+        private static long _cachedTackyTicks;
+
+        private const uint MOVEFILE_REPLACE_EXISTING = 0x00000001;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool MoveFileExW(string lpExistingFileName, string lpNewFileName, uint dwFlags);
 
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
@@ -216,25 +227,56 @@ namespace GlazeWindowAnimations
         public static List<IntPtr> FindVisibleTackyBorderHandles()
         {
             List<IntPtr> handles = new List<IntPtr>();
-            HashSet<uint> tackyPids = new HashSet<uint>();
+            HashSet<uint> tackyPids = GetCachedTackyPids(false);
 
-            try
+            if (tackyPids.Count > 0)
             {
-                Process[] procs = Process.GetProcessesByName("tacky-borders");
-                for (int i = 0; i < procs.Length; i++)
+                CollectBorderHandlesForPids(tackyPids, handles);
+                if (handles.Count > 0)
+                    return handles;
+            }
+
+            // Refresh once if cache was empty or tacky-borders restarted.
+            tackyPids = GetCachedTackyPids(true);
+            if (tackyPids.Count > 0)
+            {
+                CollectBorderHandlesForPids(tackyPids, handles);
+            }
+            return handles;
+        }
+
+        private static HashSet<uint> GetCachedTackyPids(bool forceRefresh)
+        {
+            long now = Environment.TickCount;
+            lock (_tackyCacheLock)
+            {
+                if (!forceRefresh && _cachedTackyPids.Count > 0 && unchecked(now - _cachedTackyTicks) < 5000)
                 {
-                    try { tackyPids.Add((uint)procs[i].Id); } catch { }
-                    try { procs[i].Dispose(); } catch { }
+                    return new HashSet<uint>(_cachedTackyPids);
                 }
-            }
-            catch
-            {
-                return handles;
-            }
 
-            if (tackyPids.Count == 0)
-                return handles;
+                HashSet<uint> refreshed = new HashSet<uint>();
+                try
+                {
+                    Process[] procs = Process.GetProcessesByName("tacky-borders");
+                    for (int i = 0; i < procs.Length; i++)
+                    {
+                        try { refreshed.Add((uint)procs[i].Id); } catch { }
+                        try { procs[i].Dispose(); } catch { }
+                    }
+                }
+                catch
+                {
+                }
 
+                _cachedTackyPids = refreshed;
+                _cachedTackyTicks = now;
+                return new HashSet<uint>(refreshed);
+            }
+        }
+
+        private static void CollectBorderHandlesForPids(HashSet<uint> tackyPids, List<IntPtr> handles)
+        {
             StringBuilder cls = new StringBuilder(64);
             EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
             {
@@ -251,8 +293,23 @@ namespace GlazeWindowAnimations
                 }
                 return true;
             }, IntPtr.Zero);
+        }
 
-            return handles;
+        public void BeginBatch()
+        {
+            _batchDepth++;
+        }
+
+        public void EndBatch()
+        {
+            if (_batchDepth > 0)
+                _batchDepth--;
+
+            if (_batchDepth == 0 && _journalDirty)
+            {
+                _journalDirty = false;
+                PersistJournalNow();
+            }
         }
 
         public static string DefaultJournalPath
@@ -430,6 +487,16 @@ namespace GlazeWindowAnimations
 
         private void PersistJournal()
         {
+            if (_batchDepth > 0)
+            {
+                _journalDirty = true;
+                return;
+            }
+            PersistJournalNow();
+        }
+
+        private void PersistJournalNow()
+        {
             if (string.IsNullOrWhiteSpace(_journalPath))
                 return;
 
@@ -448,12 +515,10 @@ namespace GlazeWindowAnimations
                 }
                 string tmpPath = _journalPath + ".tmp";
                 File.WriteAllText(tmpPath, sb.ToString());
-                if (File.Exists(_journalPath))
+                if (!MoveFileExW(tmpPath, _journalPath, MOVEFILE_REPLACE_EXISTING))
                 {
-                    File.Replace(tmpPath, _journalPath, null, true);
-                }
-                else
-                {
+                    if (File.Exists(_journalPath))
+                        File.Delete(_journalPath);
                     File.Move(tmpPath, _journalPath);
                 }
             }
