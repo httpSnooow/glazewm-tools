@@ -217,7 +217,7 @@ namespace GlazeWezTermLauncher
             if (!File.Exists(wezGui))
                 return 1;
 
-            string liveSocket = forceCold ? null : FindLiveWezTermSocket();
+            string liveSocket = forceCold ? null : FindLiveWezTermSocket(wezGui);
             LaunchPlan plan = LaunchPlanBuilder.Build(
                 liveSocket,
                 File.Exists(wezCli) ? wezCli : null,
@@ -553,19 +553,40 @@ namespace GlazeWezTermLauncher
             return Process.Start(psi);
         }
 
-        private static string FindLiveWezTermSocket()
+        private static string FindLiveWezTermSocket(string expectedGuiPath)
         {
             string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             string sockDir = Path.Combine(userProfile, @".local\share\wezterm");
             if (!Directory.Exists(sockDir))
                 return null;
 
+            string normalizedExpected = expectedGuiPath;
+            if (!string.IsNullOrEmpty(expectedGuiPath))
+            {
+                try { normalizedExpected = Path.GetFullPath(expectedGuiPath); } catch { }
+            }
+
             HashSet<int> alivePids = new HashSet<int>();
             Process[] procs = Process.GetProcessesByName("wezterm-gui");
             for (int i = 0; i < procs.Length; i++)
             {
-                try { alivePids.Add(procs[i].Id); } catch { }
-                try { procs[i].Dispose(); } catch { }
+                try
+                {
+                    if (!string.IsNullOrEmpty(normalizedExpected))
+                    {
+                        string procPath = Path.GetFullPath(procs[i].MainModule.FileName);
+                        if (!SocketResolver.MatchesExpectedExecutable(procPath, normalizedExpected))
+                            continue;
+                    }
+                    alivePids.Add(procs[i].Id);
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    try { procs[i].Dispose(); } catch { }
+                }
             }
 
             if (alivePids.Count == 0)
@@ -602,28 +623,19 @@ namespace GlazeWezTermLauncher
 
         private static string ResolveWezTermDir()
         {
-            string[] candidates = new string[]
-            {
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WezTerm"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\WezTerm")
-            };
-
-            for (int i = 0; i < candidates.Length; i++)
-            {
-                if (File.Exists(Path.Combine(candidates[i], "wezterm-gui.exe")))
-                    return candidates[i];
-            }
-
+            string localPrograms = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                @"Programs\WezTerm");
+            string programFiles = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                "WezTerm");
             string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
-            string[] dirs = pathEnv.Split(';');
-            for (int i = 0; i < dirs.Length; i++)
-            {
-                string dir = dirs[i].Trim();
-                if (!string.IsNullOrEmpty(dir) && File.Exists(Path.Combine(dir, "wezterm-gui.exe")))
-                    return dir;
-            }
 
-            return candidates[0];
+            return SocketResolver.SelectWezTermInstallDir(
+                localPrograms,
+                programFiles,
+                pathEnv.Split(';'),
+                dir => File.Exists(Path.Combine(dir, "wezterm-gui.exe")));
         }
 
         private static HashSet<IntPtr> SnapshotWezTermWindows()

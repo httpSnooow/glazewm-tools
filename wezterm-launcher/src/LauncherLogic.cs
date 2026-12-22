@@ -70,6 +70,62 @@ namespace GlazeWezTermLauncher
             return best != null ? best.FullPath : null;
         }
 
+        public static bool MatchesExpectedExecutable(string actualPath, string expectedPath)
+        {
+            if (string.IsNullOrWhiteSpace(expectedPath))
+                return true;
+
+            if (string.IsNullOrWhiteSpace(actualPath))
+                return false;
+
+            string normActual = NormalizePath(actualPath);
+            string normExpected = NormalizePath(expectedPath);
+            return string.Equals(normActual, normExpected, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static string SelectWezTermInstallDir(
+            string localProgramsDir,
+            string programFilesDir,
+            IEnumerable<string> pathDirs,
+            Func<string, bool> hasGuiBinary)
+        {
+            if (hasGuiBinary == null)
+                return localProgramsDir;
+
+            string[] preferred = new string[] { localProgramsDir, programFilesDir };
+            for (int i = 0; i < preferred.Length; i++)
+            {
+                string dir = preferred[i];
+                if (!string.IsNullOrWhiteSpace(dir) && hasGuiBinary(dir))
+                    return dir;
+            }
+
+            if (pathDirs != null)
+            {
+                foreach (string raw in pathDirs)
+                {
+                    if (string.IsNullOrWhiteSpace(raw))
+                        continue;
+
+                    string dir = raw.Trim();
+                    if (hasGuiBinary(dir))
+                        return dir;
+                }
+            }
+
+            return !string.IsNullOrWhiteSpace(localProgramsDir) ? localProgramsDir : programFilesDir;
+        }
+
+        private static string NormalizePath(string path)
+        {
+            string trimmed = path.Trim().Replace('/', '\\');
+            while (trimmed.Length > 3 && trimmed.EndsWith("\\", StringComparison.Ordinal))
+            {
+                trimmed = trimmed.Substring(0, trimmed.Length - 1);
+            }
+            return trimmed;
+        }
+
         private static bool TryParseSocketPid(string fileName, out int pid)
         {
             pid = 0;
