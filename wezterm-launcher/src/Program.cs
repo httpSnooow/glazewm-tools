@@ -23,6 +23,9 @@ namespace GlazeWezTermLauncher
         private const uint SWP_NOSIZE = 0x0001;
         private const uint SWP_NOZORDER = 0x0004;
         private const uint SWP_NOACTIVATE = 0x0010;
+        private const uint RDW_INVALIDATE = 0x0001;
+        private const uint RDW_ALLCHILDREN = 0x0080;
+        private const uint RDW_UPDATENOW = 0x0100;
 
         private const uint PM_REMOVE = 0x0001;
         private const uint QS_ALLINPUT = 0x04FF;
@@ -168,6 +171,9 @@ namespace GlazeWezTermLauncher
         [DllImport("user32.dll")]
         private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
+        [DllImport("user32.dll")]
+        private static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+
         [DllImport("dwmapi.dll")]
         private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 
@@ -252,6 +258,7 @@ namespace GlazeWezTermLauncher
                     if (guard.IsHidden)
                     {
                         SetWindowRgn(capturedHwnd, IntPtr.Zero, true);
+                        RedrawWindow(capturedHwnd, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
                         guard.MarkRevealed();
                     }
                     TrySetAppViewCloak(capturedHwnd, false);
@@ -417,6 +424,7 @@ namespace GlazeWezTermLauncher
                     if (guard.IsHidden)
                     {
                         SetWindowRgn(capturedHwnd, IntPtr.Zero, true);
+                        RedrawWindow(capturedHwnd, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
                         guard.MarkRevealed();
                     }
                     TrySetAppViewCloak(capturedHwnd, false);

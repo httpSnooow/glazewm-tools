@@ -18,7 +18,7 @@
   },
   "ipcUri": "ws://127.0.0.1:6123",
   "processOpacity": {
-    "wezterm-gui": 0.7
+    "wezterm-gui": 0.84
   },
   "skipProcesses": []
 }

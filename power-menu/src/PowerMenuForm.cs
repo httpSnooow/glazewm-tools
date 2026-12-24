@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -10,6 +11,9 @@ namespace GlazePowerMenu
 {
     internal sealed class PowerMenuForm : Form
     {
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
         private readonly Color BgBase;
         private readonly Color SurfaceColor;
         private readonly Color OverlayColor;
@@ -52,7 +56,11 @@ namespace GlazePowerMenu
             _controller = controller;
             _closeSignal = closeSignal;
 
-            Screen targetScreen = Screen.FromPoint(Cursor.Position);
+            // Keyboard-first: abre no monitor da janela em foco (evita abrir no monitor onde o cursor oculto ficou parado)
+            IntPtr fgHwnd = GetForegroundWindow();
+            Screen targetScreen = fgHwnd != IntPtr.Zero
+                ? Screen.FromHandle(fgHwnd)
+                : Screen.FromPoint(Cursor.Position);
             Rectangle bounds = targetScreen.Bounds;
 
             FormBorderStyle = FormBorderStyle.None;
@@ -315,7 +323,7 @@ namespace GlazePowerMenu
         {
             int centerX = (rowLeft + rowRight) / 2;
             string hint;
-            Color hintColor = MutedColor;
+            Color hintColor = SubtleColor;
 
             if (_controller.PendingConfirmAction.HasValue)
             {
