@@ -172,11 +172,12 @@ glazewm-focus-trail.exe [--config path/to/config.json] [--demo]
 
 ### `smart-focus`
 ```powershell
-glazewm-smart-focus.exe [--daemon] [--uri ws://127.0.0.1:6123]
+glazewm-smart-focus.exe [--daemon] [--uri ws://127.0.0.1:6123] [--launcher-process Flow.Launcher] [--no-launcher-guard]
 glazewm-smart-focus-send.exe <left|right|up|down>
 glazewm-smart-focus.exe <left|right|up|down>   # works without send.exe
 ```
 - The daemon maintains a persistent WebSocket IPC connection and listens for `WM_APP+1` on a hidden `HWND_MESSAGE` window.
+- Built-in **empty-workspace launcher guard** (enabled by default for `Flow.Launcher`): prevents Windows Z-order focus fallback from diverting apps launched on an empty workspace to another monitor while preserving `Window Walker` and mouse clicks. Use `--launcher-process <name1,name2>` to customize or `--no-launcher-guard` to disable.
 
 ### `scratchpad`
 ```powershell

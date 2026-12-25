@@ -19,14 +19,20 @@ namespace GlazeSmartFocus
         public bool DaemonMode { get; set; }
         public FocusDirection? Direction { get; set; }
         public string IpcUri { get; set; }
+        public List<string> LauncherProcesses { get; set; }
+        public bool DisableLauncherGuard { get; set; }
 
         public static SmartFocusOptions CreateDefault()
         {
+            List<string> defaultLaunchers = new List<string>(1);
+            defaultLaunchers.Add("Flow.Launcher");
             return new SmartFocusOptions
             {
                 DaemonMode = true,
                 Direction = null,
-                IpcUri = "ws://127.0.0.1:6123"
+                IpcUri = "ws://127.0.0.1:6123",
+                LauncherProcesses = defaultLaunchers,
+                DisableLauncherGuard = false
             };
         }
 
@@ -35,6 +41,8 @@ namespace GlazeSmartFocus
             SmartFocusOptions opts = CreateDefault();
             if (args == null || args.Length == 0)
                 return opts;
+
+            bool customLaunchersSpecified = false;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -53,6 +61,20 @@ namespace GlazeSmartFocus
                     if (!string.IsNullOrWhiteSpace(val))
                         opts.IpcUri = val.Trim();
                 }
+                else if (string.Equals(arg, "--launcher-process", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    string raw = args[++i];
+                    if (!customLaunchersSpecified)
+                    {
+                        opts.LauncherProcesses.Clear();
+                        customLaunchersSpecified = true;
+                    }
+                    AddNormalizedLauncherProcesses(opts.LauncherProcesses, raw);
+                }
+                else if (string.Equals(arg, "--no-launcher-guard", StringComparison.OrdinalIgnoreCase))
+                {
+                    opts.DisableLauncherGuard = true;
+                }
                 else if (TryParseDirection(arg, out parsedDir))
                 {
                     opts.Direction = parsedDir;
@@ -61,6 +83,58 @@ namespace GlazeSmartFocus
             }
 
             return opts;
+        }
+
+        private static void AddNormalizedLauncherProcesses(List<string> target, string rawCsv)
+        {
+            if (string.IsNullOrWhiteSpace(rawCsv))
+                return;
+
+            string[] parts = rawCsv.Split(',');
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string normalized = NormalizeProcessName(parts[i]);
+                if (string.IsNullOrEmpty(normalized))
+                    continue;
+
+                bool exists = false;
+                for (int j = 0; j < target.Count; j++)
+                {
+                    if (string.Equals(target[j], normalized, StringComparison.OrdinalIgnoreCase))
+                    {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (!exists)
+                    target.Add(normalized);
+            }
+        }
+
+        public static string NormalizeProcessName(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return null;
+
+            string trimmed = value.Trim();
+            int slash = trimmed.LastIndexOf('\\');
+            int fwdSlash = trimmed.LastIndexOf('/');
+            int sep = slash > fwdSlash ? slash : fwdSlash;
+            if (sep >= 0)
+            {
+                if (sep + 1 >= trimmed.Length)
+                    return null;
+                trimmed = trimmed.Substring(sep + 1);
+            }
+
+            if (trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                if (trimmed.Length <= 4)
+                    return null;
+                trimmed = trimmed.Substring(0, trimmed.Length - 4);
+            }
+
+            return trimmed.Length > 0 ? trimmed : null;
         }
 
         public static bool TryParseDirection(string value, out FocusDirection direction)

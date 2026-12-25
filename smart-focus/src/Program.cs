@@ -15,6 +15,7 @@ namespace GlazeSmartFocus
         private const string DaemonWindowTitle = "GlazeWMSmartFocus_IPC_Window";
         private static readonly IntPtr HWND_MESSAGE = new IntPtr(-3);
         private const int WM_SMART_FOCUS = 0x8001; // WM_APP + 1
+        private const int WM_SYNC_LAUNCHER_HOOK = 0x8002; // WM_APP + 2
         private const uint MSGFLT_ALLOW = 1;
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -72,7 +73,7 @@ namespace GlazeSmartFocus
 
                 try
                 {
-                    using (SmartFocusDaemon daemon = new SmartFocusDaemon(options.IpcUri))
+                    using (SmartFocusDaemon daemon = new SmartFocusDaemon(options))
                     {
                         daemon.Run();
                     }
@@ -113,14 +114,15 @@ namespace GlazeSmartFocus
         private sealed class SmartFocusDaemon : NativeWindow, IDisposable
         {
             private readonly SmartFocusIpcClient _ipc;
+            private readonly LauncherGuardMonitor _launcherGuard;
             private readonly BlockingCollection<FocusDirection> _queue = new BlockingCollection<FocusDirection>(16);
             private readonly CancellationTokenSource _cts = new CancellationTokenSource();
             private readonly Task _workerTask;
-            private bool _disposed;
+            private volatile bool _disposed;
 
-            public SmartFocusDaemon(string ipcUri)
+            public SmartFocusDaemon(SmartFocusOptions options)
             {
-                _ipc = new SmartFocusIpcClient(ipcUri, LogError);
+                _ipc = new SmartFocusIpcClient(options.IpcUri, LogError);
 
                 CreateParams cp = new CreateParams();
                 cp.Caption = DaemonWindowTitle;
@@ -136,12 +138,31 @@ namespace GlazeSmartFocus
                 {
                 }
 
+                if (!options.DisableLauncherGuard && options.LauncherProcesses != null && options.LauncherProcesses.Count > 0)
+                {
+                    _launcherGuard = new LauncherGuardMonitor(
+                        options.IpcUri,
+                        options.LauncherProcesses,
+                        RequestLauncherHookSync,
+                        LogError);
+                    _launcherGuard.StartOnUiThread();
+                }
+
                 _workerTask = Task.Run(() => WorkerLoopAsync(_cts.Token));
             }
 
             public void Run()
             {
                 Application.Run();
+            }
+
+            private void RequestLauncherHookSync()
+            {
+                IntPtr h = Handle;
+                if (h != IntPtr.Zero && !_disposed)
+                {
+                    PostMessage(h, WM_SYNC_LAUNCHER_HOOK, IntPtr.Zero, IntPtr.Zero);
+                }
             }
 
             protected override void WndProc(ref Message m)
@@ -151,7 +172,21 @@ namespace GlazeSmartFocus
                     int code = m.WParam.ToInt32();
                     if (code >= 1 && code <= 4)
                     {
+                        if (_launcherGuard != null)
+                        {
+                            _launcherGuard.NotifyManualSmartFocusDirection();
+                        }
                         _queue.TryAdd((FocusDirection)code);
+                    }
+                    m.Result = IntPtr.Zero;
+                    return;
+                }
+
+                if (m.Msg == WM_SYNC_LAUNCHER_HOOK)
+                {
+                    if (_launcherGuard != null)
+                    {
+                        _launcherGuard.SyncHideHookOnUiThread();
                     }
                     m.Result = IntPtr.Zero;
                     return;
@@ -184,6 +219,11 @@ namespace GlazeSmartFocus
                 if (_disposed)
                     return;
                 _disposed = true;
+
+                if (_launcherGuard != null)
+                {
+                    _launcherGuard.Dispose();
+                }
 
                 _cts.Cancel();
                 _queue.CompleteAdding();
